@@ -132,7 +132,12 @@ describe('scheduled messages with offline support', () => {
         }),
       ]);
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([
-        expect.objectContaining({ id: 'sm-1', pending: true, status: 'scheduled' }),
+        expect.objectContaining({
+          id: 'sm-1',
+          pending: true,
+          requestState: 'queued',
+          status: 'scheduled',
+        }),
       ]);
       const stored = db.upsertScheduledMessages.mock.lastCall?.[0].scheduledMessages;
       expect(stored).toEqual([
@@ -142,6 +147,7 @@ describe('scheduled messages with offline support', () => {
         }),
       ]);
       expect(stored[0]).not.toHaveProperty('pending');
+      expect(stored[0]).not.toHaveProperty('requestState');
     });
 
     it('folds an edit of a queued schedule into it', async () => {
@@ -374,7 +380,11 @@ describe('scheduled messages with offline support', () => {
         }),
       ]);
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([
-        expect.objectContaining({ id: 'sm-4', status: 'sending' }),
+        expect.objectContaining({
+          id: 'sm-4',
+          requestState: 'queued',
+          status: 'sending',
+        }),
       ]);
       expect(db.upsertScheduledMessages.mock.lastCall?.[0].scheduledMessages).toEqual([
         expect.objectContaining({ id: 'sm-4', status: 'sending' }),

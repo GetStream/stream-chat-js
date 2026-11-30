@@ -25,9 +25,16 @@ import type { ScheduledMessagePaginatorsManager } from './ScheduledMessagePagina
 
 /** A scheduled message as the client holds it, either the server's copy or a pending one. */
 export type LocalScheduledMessage = ScheduledMessageResponse & {
-  /** Set only on the client's copy, while the request creating it is in flight. */
+  /** Set only on the client's copy of a message the server does not have yet. */
   pending?: boolean;
+  /**
+   * The client's own request changing the message: `inFlight` while it runs, `queued` while it
+   * waits in the offline queue. A copy from the server has none.
+   */
+  requestState?: ScheduledMessageRequestState;
 };
+
+export type ScheduledMessageRequestState = 'inFlight' | 'queued';
 
 export type ScheduledMessagePaginatorsManagerState = {
   /** A registered list's last query failed with error 114 (feature off). */

@@ -1450,6 +1450,7 @@ describe('optimistic scheduled message operations', () => {
     id,
     message: { custom: {}, text: '', ...message },
     pending: true,
+    requestState: 'inFlight',
     scheduled_at: msToNs(scheduledAt.getTime()),
     status: 'scheduled',
     updated_at: expect.any(Number),
@@ -1773,6 +1774,7 @@ describe('optimistic scheduled message operations', () => {
       const expected = {
         ...sm,
         message: { ...sm.message, custom: {}, text: 'edited' },
+        requestState: 'inFlight',
         scheduled_at: msToNs(scheduledAt.getTime()),
         updated_at: expect.any(Number),
       };
@@ -1946,8 +1948,9 @@ describe('optimistic scheduled message operations', () => {
 
       const sending = channel.messageOperations.sendScheduledMessageNow(sm.id);
 
-      expect(listed(channel)).toEqual([{ ...sm, status: 'sending' }]);
-      expect(all.items).toEqual([{ ...sm, status: 'sending' }]);
+      const sendingCopy = { ...sm, requestState: 'inFlight', status: 'sending' };
+      expect(listed(channel)).toEqual([sendingCopy]);
+      expect(all.items).toEqual([sendingCopy]);
 
       request.resolve({ duration: '', scheduled_message: { ...sm, status: 'sent' } });
       await sending;

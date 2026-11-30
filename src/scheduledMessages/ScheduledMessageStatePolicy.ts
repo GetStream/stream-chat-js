@@ -117,15 +117,18 @@ export class ScheduledMessageStatePolicy {
       const user = this.ctx.getUser();
       if (!options?.scheduled_at || !user) return { previous };
 
-      const applied = toLocalScheduledMessage({
-        cid: this.ctx.getCid(),
-        id,
-        localMessage,
-        message,
-        scheduledAt: new Date(options.scheduled_at),
-        user,
-      });
-      this.ctx.ingest(applied);
+      const applied: LocalScheduledMessage = {
+        ...toLocalScheduledMessage({
+          cid: this.ctx.getCid(),
+          id,
+          localMessage,
+          message,
+          scheduledAt: new Date(options.scheduled_at),
+          user,
+        }),
+        requestState: 'inFlight',
+      };
+      this.apply(applied);
       return { applied, previous };
     }
 
@@ -146,6 +149,7 @@ export class ScheduledMessageStatePolicy {
               localMessage?.attachments,
             )
           : previous.message,
+        requestState: 'inFlight',
         updated_at: nowNs(),
       };
       this.apply(applied);
@@ -155,6 +159,7 @@ export class ScheduledMessageStatePolicy {
     if (kind === 'cancel' || kind === 'sendNow') {
       const applied: LocalScheduledMessage = {
         ...previous,
+        requestState: 'inFlight',
         status:
           kind === 'cancel'
             ? SCHEDULED_MESSAGE_STATUS.Canceled
@@ -214,7 +219,9 @@ export class ScheduledMessageStatePolicy {
     if (id && (await this.ctx.isQueued(id, SCHEDULED_PENDING_WHEN_QUEUED[kind]))) {
       const { applied } = optimistic;
       // The offline DB keeps what the queue will send, so it shows after a restart too.
-      if (applied && this.ctx.get(applied.id) === applied) this.ctx.persist(applied);
+      if (applied && this.ctx.get(applied.id) === applied) {
+        this.store({ ...applied, requestState: 'queued' });
+      }
       return;
     }
 

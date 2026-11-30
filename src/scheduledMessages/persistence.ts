@@ -3,9 +3,10 @@ import type { AbstractOfflineDB } from '../offline-support/offline_support_api';
 import type { ScheduledMessageResponse } from '../gen/models';
 import type { LocalScheduledMessage } from './types';
 
-/** The stored form of a scheduled message: `pending` only describes this session's request. */
+/** The stored form of a scheduled message, without the fields describing this session's request. */
 export const toStoredScheduledMessage = ({
   pending: _pending,
+  requestState: _requestState,
   ...scheduledMessage
 }: LocalScheduledMessage): ScheduledMessageResponse => scheduledMessage;
 
