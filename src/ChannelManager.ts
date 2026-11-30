@@ -1,6 +1,12 @@
 import { EventHandlerPipeline } from './EventHandlerPipeline';
 import { WithSubscriptions } from './utils/WithSubscriptions';
-import type { ChannelInput, ChannelStateResponseFields, EventType } from './types';
+import type {
+  ChannelInput,
+  ChannelStateResponseFields,
+  Event,
+  EventType,
+  TimestampNS,
+} from './types';
 import type { ChannelPaginator } from './pagination';
 import type { StreamChat } from './client';
 import type { Unsubscribe } from '@stream-io/state-store';
@@ -384,6 +390,11 @@ export class ChannelManager extends WithSubscriptions {
    */
   private readonly supersededChannels = new Set<Channel>();
   /**
+   * The `deleted_at` of each deletion this client made with `channel.delete()`, by cid: what
+   * {@link isStaleDeletionEvent} tells that deletion's own event apart by.
+   */
+  private readonly locallyDeletedChannels = new Map<string, TimestampNS>();
+  /**
    * The `filterQueryResults` each registered paginator had before `wrapPaginatorFiltering` wrapped
    * it. Keys mark paginators already wrapped, values are restored on removal. Weakly keyed.
    */
@@ -551,7 +562,11 @@ export class ChannelManager extends WithSubscriptions {
           channel.id?.startsWith('!members-') &&
           generateChannelTempId(Object.keys(channel.state.members)) === tempId,
       );
-      if (existing) return existing;
+      if (existing) {
+        // what to create it again by, should the server have deleted it unnoticed
+        if (data.members) existing._distinctMembers = data.members;
+        return existing;
+      }
     }
 
     return this.getOrCreateChannel(
@@ -673,12 +688,43 @@ export class ChannelManager extends WithSubscriptions {
   }
 
   /**
+   * Records that `channel.delete()` deleted the channel stored under `cid` at `deletedAt`, the
+   * response's `channel.deleted_at` (see {@link isStaleDeletionEvent}).
+   *
+   * @internal
+   */
+  recordLocalDeletion(cid: string, deletedAt: TimestampNS | undefined) {
+    if (deletedAt != null) this.locallyDeletedChannels.set(cid, deletedAt);
+  }
+
+  /**
+   * Whether `event` reports a deletion `channel.delete()` applied already (same `deleted_at`),
+   * arriving after another instance took the cid (the channel created again): applying it would
+   * dispose that instance and drop it from the lists.
+   *
+   * @internal
+   */
+  isStaleDeletionEvent(event: Event) {
+    if (
+      event.type !== 'channel.deleted' &&
+      event.type !== 'notification.channel_deleted'
+    ) {
+      return false;
+    }
+    const { cid } = event;
+    const deletedAt = event.channel?.deleted_at;
+    if (!cid || deletedAt == null) return false;
+    return this.locallyDeletedChannels.get(cid) === deletedAt && !!this.get(cid);
+  }
+
+  /**
    * Removes and disconnects ({@link Channel.disconnect}) every stored channel, and every superseded
    * one.
    *
    * @internal
    */
   clearChannels() {
+    this.locallyDeletedChannels.clear();
     this.channelStore.clear();
     this.supersededChannels.forEach((channel) => channel.disconnect());
     this.supersededChannels.clear();
