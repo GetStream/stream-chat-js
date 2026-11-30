@@ -56,7 +56,7 @@ export type ScheduledMessageStatePolicyContext = {
   get: (id: string) => LocalScheduledMessage | undefined;
   remove: (id: string) => void;
   getCid: () => string;
-  /** The author of a message scheduled without a local copy. */
+  /** The connected user, the author of every message the client schedules. */
   getUser: () => UserResponse | undefined;
 };
 
@@ -95,7 +95,7 @@ export class ScheduledMessageStatePolicy {
     if (kind === 'schedule') {
       const { localMessage, message, options } =
         params as ScheduledMessageOperationParams['schedule'];
-      const user = localMessage?.user ?? this.ctx.getUser();
+      const user = this.ctx.getUser();
       if (!options?.scheduled_at || !user) return { previous };
 
       const applied = toLocalScheduledMessage({
