@@ -7,6 +7,7 @@ import type {
 import type {
   DeleteScheduledMessageResponse,
   MessageRequest,
+  ScheduledMessageResponse,
   SendMessageRequest,
   SendMessageResponse,
   SendScheduledMessageNowResponse,
@@ -21,6 +22,12 @@ import type {
 } from '../types';
 import type { ScheduledMessagePaginator } from '../pagination/paginators/ScheduledMessagePaginator';
 import type { ScheduledMessagePaginatorsManager } from './ScheduledMessagePaginatorsManager';
+
+/** A scheduled message as the client holds it, either the server's copy or a pending one. */
+export type LocalScheduledMessage = ScheduledMessageResponse & {
+  /** Set only on the client's copy, while the request creating it is in flight. */
+  pending?: boolean;
+};
 
 export type ScheduledMessagePaginatorsManagerState = {
   /** A registered list's last query failed with error 114 (feature off). */

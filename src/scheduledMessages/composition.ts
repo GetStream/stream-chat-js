@@ -1,6 +1,6 @@
 import { LOCAL_MESSAGE_FIELDS, RESERVED_UPDATED_MESSAGE_FIELDS } from '../constants';
 import { formatMessage, omitFields, pickFields } from '../utils';
-import { nsToDate } from '../utils/time';
+import { dateToNs, nowNs, nsToDate } from '../utils/time';
 import type {
   MessageRequest,
   ScheduledMessageContentResponse,
@@ -8,6 +8,8 @@ import type {
   SharedLocationResponseData,
 } from '../gen/models';
 import type { DraftMessage, LocalMessage, UserResponse } from '../types';
+import { SCHEDULED_MESSAGE_STATUS } from './constants';
+import type { LocalScheduledMessage } from './types';
 
 const SCHEDULED_MESSAGE_SERVER_FIELDS = ['id', 'mml'];
 
@@ -152,6 +154,80 @@ export const toRescheduledMessagePayload = (
           },
         }
       : {}),
+  };
+};
+
+/**
+ * The content a request stores, in the shape the client holds it. `localAttachments` keep the state of
+ * uploads still in flight.
+ */
+export const toScheduledMessageContent = (
+  message: MessageRequest,
+  localAttachments?: LocalMessage['attachments'],
+): ScheduledMessageContentResponse => {
+  const {
+    attachments,
+    custom = {},
+    id: _id,
+    pin_expires: pinExpires,
+    pinned_at: _pinnedAt,
+    shared_location: location,
+    text = '',
+    ...content
+  } = message;
+
+  return {
+    ...content,
+    attachments: localAttachments ?? attachments,
+    custom,
+    ...(pinExpires ? { pin_expires: dateToNs(pinExpires) } : {}),
+    ...(location
+      ? {
+          shared_location: {
+            created_by_device_id: location.created_by_device_id ?? '',
+            latitude: location.latitude,
+            longitude: location.longitude,
+            ...(location.end_at ? { end_at: dateToNs(location.end_at) } : {}),
+          },
+        }
+      : {}),
+    text,
+  };
+};
+
+/** The pending copy shown until the server confirms the schedule. */
+export const toLocalScheduledMessage = ({
+  cid,
+  id,
+  localMessage,
+  message,
+  scheduledAt,
+  user,
+}: {
+  cid: string;
+  id: string;
+  message: MessageRequest;
+  scheduledAt: Date;
+  user: UserResponse;
+  localMessage?: LocalMessage;
+}): LocalScheduledMessage => {
+  const now = nowNs();
+
+  return {
+    cid,
+    created_at: now,
+    id,
+    message: {
+      ...toScheduledMessageContent(message, localMessage?.attachments),
+      ...(localMessage?.quoted_message
+        ? { quoted_message: localMessage.quoted_message }
+        : {}),
+    },
+    pending: true,
+    scheduled_at: dateToNs(scheduledAt),
+    status: SCHEDULED_MESSAGE_STATUS.Scheduled,
+    updated_at: now,
+    user,
   };
 };
 

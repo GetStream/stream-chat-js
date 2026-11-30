@@ -805,6 +805,7 @@ describe("a channel's scheduled messages", () => {
       ];
       expect(request.scheduled_at).toEqual(scheduledAt);
       expect(request.message).toEqual({
+        id: expect.any(String),
         attachments: [{ type: 'image', image_url: 'https://example.com/a.png' }],
         custom: { mood: 'happy' },
         mentioned_group_ids: ['group-1'],
@@ -1356,6 +1357,571 @@ describe("a channel's scheduled messages", () => {
       thread.activate();
 
       expect(queryScheduledMessages).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('optimistic scheduled message operations', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const inAnHour = () => new Date(Date.now() + 60 * 60 * 1000);
+
+  const setupWithMessage = () => {
+    const context = setup();
+    const sm = generateScheduledMessage({ updated_at: at(0) });
+    context.channel.scheduledMessagesPaginator.hydrate([sm]);
+    return { ...context, sm };
+  };
+
+  /** Holds `client[method]` until `resolve` or `reject` is called. */
+  const holdRequest = <
+    M extends
+      | 'sendMessage'
+      | 'updateScheduledMessage'
+      | 'deleteScheduledMessage'
+      | 'sendScheduledMessageNow',
+  >(
+    client: StreamChat,
+    method: M,
+  ) => {
+    const held: {
+      reject: (error: unknown) => void;
+      resolve: (response: unknown) => void;
+    } = { reject: () => undefined, resolve: () => undefined };
+    const promise = new Promise((resolve, reject) => {
+      held.resolve = resolve;
+      held.reject = reject;
+    });
+    vi.spyOn(client, method).mockReturnValue(promise as never);
+    return held;
+  };
+
+  describe('scheduling', () => {
+    it('lists the client copy as pending until the server confirms it', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+      const scheduledAt = inAnHour();
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: scheduledAt },
+      });
+
+      expect(listed(channel)).toEqual([
+        expect.objectContaining({
+          id: 'sm-1',
+          message: expect.objectContaining({ text: 'later' }),
+          pending: true,
+          scheduled_at: msToNs(scheduledAt.getTime()),
+          status: 'scheduled',
+        }),
+      ]);
+
+      const sm = generateScheduledMessage({ id: 'sm-1' });
+      request.resolve({ duration: '', message: { id: 'sm-1' }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('also lists it in the registered lists', async () => {
+      const { channel, client } = setup();
+      const all = new ScheduledMessagePaginator({ client });
+      all.hydrate([]);
+      client.scheduledMessagePaginators.insertPaginator({ paginator: all });
+      holdRequest(client, 'sendMessage');
+
+      void channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+
+      expect(all.items).toEqual([expect.objectContaining({ id: 'sm-1', pending: true })]);
+    });
+
+    it('removes the client copy when the request fails', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+      const error = generateAPIError(4, undefined, 400);
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      request.reject(error);
+
+      await expect(scheduling).rejects.toBe(error);
+      expect(listed(channel)).toEqual([]);
+      expect(client.scheduledMessageStore.get('sm-1')).toBeUndefined();
+    });
+
+    it('keeps a server copy that arrived while the failed request was open', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+      const error = generateAPIError(4, undefined, 500);
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      const fromEvent = generateScheduledMessage({ id: 'sm-1' });
+      client.dispatchEvent(generateEvent('scheduled_message.created', fromEvent));
+      request.reject(error);
+
+      await expect(scheduling).rejects.toBe(error);
+      expect(listed(channel)).toEqual([fromEvent]);
+    });
+
+    it('shows the attachments still uploading, then their URLs before the request', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const upload = deferred<{ file: string }>();
+      vi.spyOn(client.uploadManager, 'upload').mockReturnValue(upload.promise as never);
+      const request = holdRequest(client, 'sendMessage');
+      const uploading = {
+        localMetadata: {
+          file: new File([''], 'photo.png', { type: 'image/png' }),
+          id: 'upload-1',
+          uploadState: 'uploading' as const,
+        },
+        type: 'image',
+      };
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        localMessage: {
+          attachments: [uploading],
+          id: 'sm-1',
+          text: '',
+        } as never,
+        message: { id: 'sm-1', text: '' },
+        options: { scheduled_at: inAnHour() },
+      });
+
+      expect(listed(channel)[0].message.attachments).toEqual([uploading]);
+
+      upload.resolve({ file: 'https://example.com/photo.png' });
+      await vi.waitFor(() =>
+        expect(listed(channel)[0].message.attachments).toEqual([
+          { image_url: 'https://example.com/photo.png', type: 'image' },
+        ]),
+      );
+      expect(listed(channel)[0].pending).toBe(true);
+
+      const sm = generateScheduledMessage({ id: 'sm-1' });
+      request.resolve({ duration: '', message: { id: 'sm-1' }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('removes the client copy when the request fails after the uploads finished', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      vi.spyOn(client.uploadManager, 'upload').mockResolvedValue({
+        file: 'https://example.com/photo.png',
+      } as never);
+      const error = generateAPIError(4, undefined, 500);
+      vi.spyOn(client, 'sendMessage').mockRejectedValue(error);
+
+      await expect(
+        channel.messageOperations.scheduleMessage({
+          localMessage: {
+            attachments: [
+              {
+                localMetadata: {
+                  file: new File([''], 'photo.png', { type: 'image/png' }),
+                  id: 'upload-1',
+                  uploadState: 'uploading',
+                },
+                type: 'image',
+              },
+            ],
+            id: 'sm-1',
+            text: '',
+          } as never,
+          message: { id: 'sm-1', text: '' },
+          options: { scheduled_at: inAnHour() },
+        }),
+      ).rejects.toBe(error);
+
+      expect(listed(channel)).toEqual([]);
+      expect(client.scheduledMessageStore.get('sm-1')).toBeUndefined();
+    });
+
+    it('removes the client copy when an upload fails', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const uploadError = new Error('upload failed');
+      vi.spyOn(client.uploadManager, 'upload').mockRejectedValue(uploadError);
+      const send = vi.spyOn(client, 'sendMessage');
+
+      await expect(
+        channel.messageOperations.scheduleMessage({
+          localMessage: {
+            attachments: [
+              {
+                localMetadata: {
+                  file: new File([''], 'photo.png', { type: 'image/png' }),
+                  id: 'upload-1',
+                  uploadState: 'uploading',
+                },
+                type: 'image',
+              },
+            ],
+            id: 'sm-1',
+            text: '',
+          } as never,
+          message: { id: 'sm-1', text: '' },
+          options: { scheduled_at: inAnHour() },
+        }),
+      ).rejects.toBe(uploadError);
+
+      expect(send).not.toHaveBeenCalled();
+      expect(listed(channel)).toEqual([]);
+    });
+
+    it('removes the client copy when the server sends the message at once', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'now' },
+        options: { scheduled_at: inAnHour() },
+      });
+      request.resolve({ duration: '', message: { id: 'sm-1' } });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([]);
+    });
+
+    it('replaces the client copy when the server keys the message differently', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      const sm = generateScheduledMessage({ id: 'sm-server' });
+      request.resolve({ duration: '', message: { id: 'sm-1' }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('lists nothing for a message without a send time until the server answers', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+      });
+
+      expect(listed(channel)).toEqual([]);
+      expect(client.scheduledMessageStore.get('sm-1')).toBeUndefined();
+
+      const sm = generateScheduledMessage({ id: 'sm-1' });
+      request.resolve({ duration: '', message: { id: 'sm-1' }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('lists nothing for a message without an ID until the server answers', async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const request = holdRequest(client, 'sendMessage');
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+
+      expect(listed(channel)).toEqual([]);
+
+      const sm = generateScheduledMessage();
+      request.resolve({ duration: '', message: { id: sm.id }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+    });
+  });
+
+  describe('updating', () => {
+    it('shows the changes until the server confirms them', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'updateScheduledMessage');
+      // Later than the generated message's own send time, so the assertion sees the change.
+      const scheduledAt = new Date(Date.now() + 5 * 60 * 60 * 1000);
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'edited' }, scheduled_at: scheduledAt },
+      });
+
+      expect(listed(channel)).toEqual([
+        expect.objectContaining({
+          id: sm.id,
+          message: expect.objectContaining({ text: 'edited' }),
+          scheduled_at: msToNs(scheduledAt.getTime()),
+        }),
+      ]);
+      expect(listed(channel)[0].pending).toBeUndefined();
+
+      const updated = { ...sm, message: { text: 'edited' }, updated_at: at(10) };
+      request.resolve({ duration: '', scheduled_message: updated });
+      await updating;
+
+      expect(listed(channel)).toEqual([updated]);
+    });
+
+    it('shows the attachments of an edit still uploading', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      vi.spyOn(client.uploadManager, 'upload').mockReturnValue(
+        new Promise(() => undefined),
+      );
+      holdRequest(client, 'updateScheduledMessage');
+      const uploading = {
+        localMetadata: {
+          file: new File([''], 'photo.png', { type: 'image/png' }),
+          id: 'upload-1',
+          uploadState: 'uploading' as const,
+        },
+        type: 'image',
+      };
+
+      void channel.messageOperations.updateScheduledMessage(sm.id, {
+        localMessage: { attachments: [uploading], id: sm.id, text: 'edited' } as never,
+        request: { message: { text: 'edited' } },
+      });
+
+      expect(listed(channel)[0].message.attachments).toEqual([uploading]);
+    });
+
+    it('restores the previous copy when the request fails', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'updateScheduledMessage');
+      const error = generateAPIError(4, undefined, 400);
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'edited' } },
+      });
+      request.reject(error);
+
+      await expect(updating).rejects.toBe(error);
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('keeps a copy written while the failed request was open', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'updateScheduledMessage');
+      const error = generateAPIError(4, undefined, 400);
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'edited' } },
+      });
+      const fromEvent = {
+        ...sm,
+        message: { text: 'from another device' },
+        updated_at: at(20),
+      };
+      client.dispatchEvent(generateEvent('scheduled_message.updated', fromEvent));
+      request.reject(error);
+
+      await expect(updating).rejects.toBe(error);
+      expect(listed(channel)).toEqual([fromEvent]);
+    });
+  });
+
+  describe('canceling', () => {
+    it('takes the message out of the lists at once', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'deleteScheduledMessage');
+
+      const canceling = channel.messageOperations.deleteScheduledMessage(sm.id);
+
+      expect(listed(channel)).toEqual([]);
+
+      request.resolve({ duration: '', scheduled_message: sm });
+      await canceling;
+
+      expect(listed(channel)).toEqual([]);
+    });
+
+    it('lists it again when the request fails', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'deleteScheduledMessage');
+      const error = generateAPIError(4, undefined, 500);
+
+      const canceling = channel.messageOperations.deleteScheduledMessage(sm.id);
+      request.reject(error);
+
+      await expect(canceling).rejects.toBe(error);
+      expect(listed(channel)).toEqual([sm]);
+    });
+
+    it('releases the canceled copy once the request succeeds', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      vi.spyOn(client, 'deleteScheduledMessage').mockResolvedValue({
+        duration: '',
+        scheduled_message: sm,
+      } as never);
+
+      await channel.messageOperations.deleteScheduledMessage(sm.id);
+
+      expect(client.scheduledMessageStore.get(sm.id)).toBeUndefined();
+    });
+  });
+
+  describe('sending now', () => {
+    it('shows the message as sending until the server answers', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'sendScheduledMessageNow');
+
+      const sending = channel.messageOperations.sendScheduledMessageNow(sm.id);
+
+      expect(listed(channel)).toEqual([{ ...sm, status: 'sending' }]);
+
+      request.resolve({ duration: '', scheduled_message: { ...sm, status: 'sent' } });
+      await sending;
+
+      expect(listed(channel)).toEqual([]);
+    });
+
+    it('restores it when the request fails', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const request = holdRequest(client, 'sendScheduledMessageNow');
+      const error = generateAPIError(4, undefined, 500);
+
+      const sending = channel.messageOperations.sendScheduledMessageNow(sm.id);
+      request.reject(error);
+
+      await expect(sending).rejects.toBe(error);
+      expect(listed(channel)).toEqual([sm]);
+    });
+  });
+
+  describe('request ordering', () => {
+    it('orders only the schedule after the sends, and shows it before the request is ordered', async () => {
+      const { channel, client, sm } = setupWithMessage();
+      const ordered: string[] = [];
+      let listedWhenOrdered: string[] = [];
+      (
+        channel.messageOperations as unknown as { sequenceRequests: unknown }
+      ).sequenceRequests = async (kind: string, request: () => Promise<unknown>) => {
+        ordered.push(kind);
+        listedWhenOrdered = listed(channel).map(({ id }) => id);
+        return await request();
+      };
+      const send = vi.spyOn(client, 'sendMessage').mockImplementation(async () => {
+        expect(ordered).toEqual(['schedule']);
+        return {
+          duration: '',
+          message: { id: 'sm-1' },
+          scheduled_message: generateScheduledMessage({ id: 'sm-1' }),
+        } as never;
+      });
+      vi.spyOn(client, 'updateScheduledMessage').mockResolvedValue({
+        duration: '',
+        scheduled_message: sm,
+      } as never);
+      vi.spyOn(client, 'deleteScheduledMessage').mockResolvedValue({
+        duration: '',
+        scheduled_message: sm,
+      } as never);
+      vi.spyOn(client, 'sendScheduledMessageNow').mockResolvedValue({
+        duration: '',
+        scheduled_message: { ...sm, status: 'sent' },
+      } as never);
+
+      await channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      await channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'edited' } },
+      });
+      await channel.messageOperations.deleteScheduledMessage(sm.id);
+      await channel.messageOperations.sendScheduledMessageNow('sm-1');
+
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(ordered).toEqual(['schedule']);
+      expect(listedWhenOrdered).toContain('sm-1');
+    });
+  });
+
+  describe('a list query while a message is being scheduled', () => {
+    it('keeps the pending copy and still removes what the server no longer has', async () => {
+      const { channel, client } = setup();
+      const gone = generateScheduledMessage({ scheduled_at: at(5) });
+      channel.scheduledMessagesPaginator.hydrate([gone]);
+      holdRequest(client, 'sendMessage');
+
+      void channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      channel.scheduledMessagesPaginator.hydrate(
+        [],
+        channel.scheduledMessagesPaginator.getItemIds(),
+      );
+
+      expect(listed(channel)).toEqual([
+        expect.objectContaining({ id: 'sm-1', pending: true }),
+      ]);
+    });
+
+    it('keeps the pending copy when a list reloads its first page', async () => {
+      const { client } = setup();
+      const channel = client.channelManager.ensure({ id: channelId, type: channelType });
+      const all = new ScheduledMessagePaginator({ client });
+      client.scheduledMessagePaginators.insertPaginator({ paginator: all });
+      await all.reload();
+      holdRequest(client, 'sendMessage');
+
+      void channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      await all.reload();
+
+      expect(all.items).toEqual([expect.objectContaining({ id: 'sm-1', pending: true })]);
+    });
+  });
+
+  describe('rescheduling a failed message', () => {
+    it('lists the new message at once and takes the failed one out once it is in', async () => {
+      const { channel, client } = setup();
+      const failed = generateScheduledMessage({ status: 'failed' });
+      channel.scheduledMessagesPaginator.hydrate([failed]);
+      const send = holdRequest(client, 'sendMessage');
+      vi.spyOn(client, 'deleteScheduledMessage').mockResolvedValue({
+        duration: '',
+        scheduled_message: failed,
+      });
+
+      const rescheduling = channel.messageOperations.rescheduleScheduledMessage(
+        failed,
+        inAnHour(),
+      );
+
+      const listedIds = listed(channel).map(({ id }) => id);
+      expect(listedIds).toContain(failed.id);
+      const pending = listed(channel).find(({ pending }) => pending);
+      expect(pending).toBeDefined();
+
+      const sm = generateScheduledMessage({ id: pending?.id });
+      send.resolve({ duration: '', message: { id: sm.id }, scheduled_message: sm });
+      await rescheduling;
+
+      expect(listed(channel)).toEqual([sm]);
     });
   });
 });

@@ -6,10 +6,10 @@ import { getScheduledMessageErrorReason } from './errors';
 import { DEFAULT_SCHEDULED_MESSAGE_EVENT_HANDLERS } from './eventHandlers';
 import type { Unsubscribe } from '@stream-io/state-store';
 import type { StreamChat } from '../client';
-import type { ScheduledMessageResponse } from '../gen/models';
 import type { ScheduledMessagePaginator } from '../pagination/paginators/ScheduledMessagePaginator';
 import type {
   AddScheduledMessageEventHandlerParams,
+  LocalScheduledMessage,
   RemoveScheduledMessageEventHandlersParams,
   ScheduledMessagePaginatorsManagerEventHandlerContext,
   ScheduledMessagePaginatorsManagerEventHandlers,
@@ -233,7 +233,7 @@ export class ScheduledMessagePaginatorsManager extends WithSubscriptions {
     this.state.partialNext({ isDisabled: false });
   }
 
-  public ingest = (scheduledMessage: ScheduledMessageResponse) => {
+  public ingest = (scheduledMessage: LocalScheduledMessage) => {
     this.paginators.forEach((paginator) => paginator.ingestItem(scheduledMessage));
   };
 

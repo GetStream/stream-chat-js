@@ -79,6 +79,7 @@ import { NotificationManager } from './notifications';
 import { MessageMarkManager } from './messageMarks';
 import { ReminderManager } from './reminders';
 import { ScheduledMessagePaginatorsManager } from './scheduledMessages';
+import type { LocalScheduledMessage } from './scheduledMessages/types';
 import type { AbstractOfflineDB } from './offline-support';
 import { FixedSizeQueueCache } from './utils/FixedSizeQueueCache';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
@@ -95,7 +96,6 @@ import type {
   GetApplicationResponse as Gen_GetApplicationResponse,
   MarkDeliveredRequest as Gen_MarkDeliveredRequest,
   ImageUploadRequest,
-  ScheduledMessageResponse,
   WSAuthMessage,
   WSEvent,
 } from './gen/models';
@@ -168,7 +168,7 @@ export class StreamChat extends ChatApi {
   /** Scheduled message lists the integrator registers; a channel's own list is on the channel. */
   scheduledMessagePaginators: ScheduledMessagePaginatorsManager;
   /** One canonical copy of each listed scheduled message, shared by every scheduled message list. */
-  scheduledMessageStore: EntityStore<ScheduledMessageResponse>;
+  scheduledMessageStore: EntityStore<LocalScheduledMessage>;
   /**
    * Client-global store with one canonical copy of each message. The channel and thread paginators
    * read and write messages through it, so a message held in several of them stays consistent.
@@ -334,7 +334,7 @@ export class StreamChat extends ChatApi {
     this.messageStore = new EntityStore<LocalMessage>({
       getEntityId: (message) => message.id,
     });
-    this.scheduledMessageStore = new EntityStore<ScheduledMessageResponse>({
+    this.scheduledMessageStore = new EntityStore<LocalScheduledMessage>({
       getEntityId: ({ id }) => id,
     });
     this.channelManager = new ChannelManager({ client: this });
