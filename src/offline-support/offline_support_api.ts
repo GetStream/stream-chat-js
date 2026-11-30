@@ -34,6 +34,8 @@ import {
 import { nowNs } from '../utils/time';
 import { isMessageUpdateReplayable } from './util';
 import { QUEUEABLE_OPERATIONS, runQueueableOperation } from './queueableOperations';
+import { getScheduledMessageFromEvent } from '../scheduledMessages/eventHandlers';
+import { isListedScheduledMessage } from '../scheduledMessages/persistence';
 import type { QueueableOperation } from './queueableOperations';
 
 const logger = chatLoggerSystem.getLogger('offline-db');
@@ -152,6 +154,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   abstract getReactions: OfflineDBApi['getReactions'];
 
   abstract getMessageMarks: OfflineDBApi['getMessageMarks'];
+
+  abstract upsertScheduledMessages: OfflineDBApi['upsertScheduledMessages'];
+
+  abstract getScheduledMessages: OfflineDBApi['getScheduledMessages'];
+
+  abstract deleteScheduledMessages: OfflineDBApi['deleteScheduledMessages'];
 
   /** Runs the queries in one transaction. */
   abstract executeSqlBatch: OfflineDBApi['executeSqlBatch'];
@@ -925,6 +933,31 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
    * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
    * @returns The prepared queries.
    */
+  /** Stores the event's scheduled message, or deletes it once it is sent or canceled. */
+  public handleScheduledMessageEvent = async ({
+    event,
+    execute = true,
+  }: {
+    event: Event;
+    execute?: boolean;
+  }) => {
+    const scheduledMessage =
+      'scheduled_message' in event
+        ? getScheduledMessageFromEvent({
+            scheduled_message: event.scheduled_message,
+            type: event.type,
+          })
+        : undefined;
+    if (!scheduledMessage) return [];
+
+    return isListedScheduledMessage(scheduledMessage)
+      ? await this.upsertScheduledMessages({
+          execute,
+          scheduledMessages: [scheduledMessage],
+        })
+      : await this.deleteScheduledMessages({ execute, ids: [scheduledMessage.id] });
+  };
+
   handleDraftEvent = async ({
     event,
     execute = true,
@@ -1026,6 +1059,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
     if (type === 'channel.hidden' || type === 'channel.visible') {
       return await this.handleChannelVisibilityEvent({ event, execute });
+    }
+
+    if (type.startsWith('scheduled_message.')) {
+      return await this.handleScheduledMessageEvent({ event, execute });
     }
 
     if (type === 'draft.updated' || type === 'draft.deleted') {
