@@ -222,17 +222,35 @@ describe('MessageComposer scheduled messages', () => {
       expect(composer.id).not.toBe(composerId);
     });
 
-    it('does not queue the send in the offline DB', async () => {
-      const { client, composer } = setup();
+    it('schedules through the offline queue as a schedule task', async () => {
+      const { channel, client, composer } = setup();
       const offlineDb = new MockOfflineDB({ client });
       client.setOfflineDBApi(offlineDb);
       const queueTask = vi.spyOn(offlineDb, 'queueTask').mockResolvedValue({} as never);
       mockScheduledSend(client, generateScheduledMessage());
       composer.textComposer.setText('see you tomorrow');
+      const messageId = composer.id;
 
       await composer.scheduleMessage(scheduledAt);
 
-      expect(queueTask).not.toHaveBeenCalled();
+      expect(queueTask).toHaveBeenCalledTimes(1);
+      expect(queueTask.mock.calls[0][0].task).toEqual(
+        expect.objectContaining({
+          channelId: channel.id,
+          channelType: channel.type,
+          messageId,
+          payload: [
+            expect.objectContaining({
+              message: expect.objectContaining({
+                id: messageId,
+                text: 'see you tomorrow',
+              }),
+              scheduled_at: scheduledAt,
+            }),
+          ],
+          type: 'schedule-message',
+        }),
+      );
     });
 
     it('sends parent_id from a thread composer', async () => {

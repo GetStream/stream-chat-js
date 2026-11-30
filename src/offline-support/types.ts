@@ -350,6 +350,10 @@ export type PendingTaskTypes = {
   sendMessageMark: 'send-message-mark';
   createDraft: 'create-draft';
   deleteDraft: 'delete-draft';
+  scheduleMessage: 'schedule-message';
+  updateScheduledMessage: 'update-scheduled-message';
+  deleteScheduledMessage: 'delete-scheduled-message';
+  sendScheduledMessageNow: 'send-scheduled-message-now';
 };
 
 /**
@@ -367,10 +371,14 @@ export type QueueableOperationSignatures = {
   'delete-draft': Channel['_deleteDraft'];
   'delete-message': StreamChat['deleteMessage'];
   'delete-reaction': StreamChat['deleteReaction'];
+  'delete-scheduled-message': StreamChat['deleteScheduledMessage'];
+  'schedule-message': Channel['sendMessage'];
   'send-message': Channel['sendMessage'];
   'send-message-mark': StreamChat['createMessageMark'];
   'send-reaction': StreamChat['sendReaction'];
+  'send-scheduled-message-now': StreamChat['sendScheduledMessageNow'];
   'update-message': StreamChat['updateMessage'];
+  'update-scheduled-message': StreamChat['updateScheduledMessage'];
 };
 
 export type QueueableType = keyof QueueableOperationSignatures;

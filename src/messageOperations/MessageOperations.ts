@@ -23,6 +23,7 @@ import { dateToNs } from '../utils/time';
 import { MessageOperationStatePolicy } from './MessageOperationStatePolicy';
 import { toRescheduledMessagePayload } from '../scheduledMessages/composition';
 import { SCHEDULED_MESSAGE_STATUS } from '../scheduledMessages/constants';
+import { persistScheduledMessage } from '../scheduledMessages/persistence';
 import { chatLoggerSystem } from '../logger';
 import {
   getScheduledOperationMessage,
@@ -121,6 +122,14 @@ export class MessageOperations {
       ingest: (scheduledMessage) => this.ingestScheduledMessage(scheduledMessage),
       get: (id) => ctx.channel.getClient().scheduledMessageStore.get(id),
       remove: (id) => ctx.channel.getClient().scheduledMessageStore.remove(id),
+      persist: (scheduledMessage) =>
+        ctx.channel
+          .getClient()
+          .offlineDb?.executeQuerySafely(
+            (db) => persistScheduledMessage(db, scheduledMessage),
+            { method: 'scheduledMessage:persist' },
+          ),
+      isQueued: ctx.isQueued,
       getCid: () => ctx.channel.cid,
       getUser: () => ctx.channel.getClient().user as UserResponse | undefined,
     });
@@ -451,7 +460,12 @@ export class MessageOperations {
       });
       return response;
     } catch (error) {
-      this.scheduledPolicy.failure({ error, kind, optimistic, scheduledMessageId: id });
+      await this.scheduledPolicy.failure({
+        error,
+        kind,
+        optimistic,
+        scheduledMessageId: id,
+      });
       throw error;
     } finally {
       if (id) store.unlink(id, holder);
@@ -466,7 +480,7 @@ export class MessageOperations {
     return await this.runScheduled('schedule', params, (outgoingMessage) =>
       this.resolveScheduledRequest(
         this.scheduledRequestHandlers.scheduleMessageRequest,
-        (request) => this.ctx.channel.sendMessage(request),
+        (request) => this.ctx.defaults.scheduleMessage(request),
         { ...options, message: sanitizeOutgoingAttachments(outgoingMessage ?? message) },
       ),
     );
@@ -484,8 +498,7 @@ export class MessageOperations {
       (outgoingMessage) =>
         this.resolveScheduledRequest(
           this.scheduledRequestHandlers.updateScheduledMessageRequest,
-          ({ id, request }) =>
-            this.ctx.channel.getClient().updateScheduledMessage({ id }, request),
+          ({ id, request }) => this.ctx.defaults.updateScheduledMessage({ id }, request),
           {
             id,
             request: outgoingMessage
@@ -505,7 +518,7 @@ export class MessageOperations {
       () =>
         this.resolveScheduledRequest(
           this.scheduledRequestHandlers.deleteScheduledMessageRequest,
-          ({ id }) => this.ctx.channel.getClient().deleteScheduledMessage({ id }),
+          ({ id }) => this.ctx.defaults.deleteScheduledMessage({ id }),
           { id },
         ),
     );
@@ -554,7 +567,7 @@ export class MessageOperations {
       () =>
         this.resolveScheduledRequest(
           this.scheduledRequestHandlers.sendScheduledMessageNowRequest,
-          ({ id }) => this.ctx.channel.getClient().sendScheduledMessageNow({ id }),
+          ({ id }) => this.ctx.defaults.sendScheduledMessageNow({ id }),
           { id },
         ),
     );

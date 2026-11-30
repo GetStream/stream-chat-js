@@ -121,6 +121,10 @@ export type MessageOperationsContext = {
     update: (m: LocalMessage, o?: UpdateMessageOptions) => Promise<OperationResponse>;
     sendReaction: StreamChat['sendReaction'];
     deleteReaction: StreamChat['deleteReaction'];
+    scheduleMessage: Channel['sendMessage'];
+    updateScheduledMessage: StreamChat['updateScheduledMessage'];
+    deleteScheduledMessage: StreamChat['deleteScheduledMessage'];
+    sendScheduledMessageNow: StreamChat['sendScheduledMessageNow'];
   };
 
   handlers: () => MessageOperationsHandlers;

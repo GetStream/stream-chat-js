@@ -1787,6 +1787,59 @@ describe('optimistic scheduled message operations', () => {
       expect(all.items).toEqual([updated]);
     });
 
+    it('takes off a field the edit leaves out, as the server does', async () => {
+      const { channel, client } = setup();
+      const quoted = generateMsg({ cid, id: 'q1' }) as MessageResponse;
+      const sm = generateScheduledMessage({
+        message: {
+          custom: {},
+          quoted_message: quoted,
+          quoted_message_id: 'q1',
+          text: 'quoting',
+        },
+      });
+      channel.scheduledMessagesPaginator.hydrate([sm]);
+      const request = holdRequest(client, 'updateScheduledMessage');
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'no quote' } },
+      });
+
+      expect(listed(channel)[0].message).toEqual({ custom: {}, text: 'no quote' });
+
+      request.resolve({ duration: '', scheduled_message: { ...sm, updated_at: at(10) } });
+      await updating;
+    });
+
+    it('keeps the quoted message while the edit still quotes it', async () => {
+      const { channel, client } = setup();
+      const quoted = generateMsg({ cid, id: 'q1' }) as MessageResponse;
+      const sm = generateScheduledMessage({
+        message: {
+          custom: {},
+          quoted_message: quoted,
+          quoted_message_id: 'q1',
+          text: 'quoting',
+        },
+      });
+      channel.scheduledMessagesPaginator.hydrate([sm]);
+      const request = holdRequest(client, 'updateScheduledMessage');
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { quoted_message_id: 'q1', text: 'still quoting' } },
+      });
+
+      expect(listed(channel)[0].message).toEqual({
+        custom: {},
+        quoted_message: quoted,
+        quoted_message_id: 'q1',
+        text: 'still quoting',
+      });
+
+      request.resolve({ duration: '', scheduled_message: { ...sm, updated_at: at(10) } });
+      await updating;
+    });
+
     it('shows the uploads of an edit in flight, then their URLs, and sends only the URLs', async () => {
       const { channel, client, sm } = setupWithMessage();
       const upload = deferred<{ file: string }>();

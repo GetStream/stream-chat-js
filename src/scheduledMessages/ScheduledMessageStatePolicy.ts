@@ -1,8 +1,9 @@
 import { SCHEDULED_MESSAGE_STATUS } from './constants';
-import { toLocalScheduledMessage, toScheduledMessageContent } from './composition';
+import { toEditedScheduledMessageContent, toLocalScheduledMessage } from './composition';
 import { isScheduledMessageNotFoundError } from './errors';
 import { dateToNs, nowNs } from '../utils/time';
 import type { LocalMessage, MessageRequest, UserResponse } from '../types';
+import type { QueueableType } from '../offline-support/types';
 import type {
   LocalScheduledMessage,
   ScheduledMessageIdRequestParams,
@@ -18,6 +19,20 @@ export type ScheduledMessageOperationParams = {
   update: UpdateScheduledMessageParams & ScheduledMessageIdRequestParams;
   cancel: ScheduledMessageIdRequestParams;
   sendNow: ScheduledMessageIdRequestParams;
+};
+
+/**
+ * The queued tasks that mean a failed request is still pending, so its optimistic state stays. An
+ * edit or send now of a message whose schedule is queued is folded into that schedule.
+ */
+export const SCHEDULED_PENDING_WHEN_QUEUED: Record<
+  ScheduledMessageOperationKind,
+  readonly QueueableType[]
+> = {
+  cancel: ['delete-scheduled-message'],
+  schedule: ['schedule-message'],
+  sendNow: ['send-scheduled-message-now', 'schedule-message'],
+  update: ['update-scheduled-message', 'schedule-message'],
 };
 
 /** The ID an operation acts on, and the composed message whose uploads it settles. */
@@ -55,6 +70,10 @@ export type ScheduledMessageStatePolicyContext = {
   ingest: (scheduledMessage: LocalScheduledMessage) => void;
   get: (id: string) => LocalScheduledMessage | undefined;
   remove: (id: string) => void;
+  /** Mirrors a scheduled message into the offline DB, which deletes one no list shows. */
+  persist: (scheduledMessage: LocalScheduledMessage) => void;
+  /** Whether a task of `types` waits in the offline queue for this scheduled message. */
+  isQueued: (id: string, types: readonly QueueableType[]) => Promise<boolean>;
   getCid: () => string;
   /** The connected user, the author of every message the client schedules. */
   getUser: () => UserResponse | undefined;
@@ -121,14 +140,15 @@ export class ScheduledMessageStatePolicy {
           ? { scheduled_at: dateToNs(new Date(request.scheduled_at)) }
           : {}),
         message: request.message
-          ? {
-              ...previous.message,
-              ...toScheduledMessageContent(request.message, localMessage?.attachments),
-            }
+          ? toEditedScheduledMessageContent(
+              previous.message,
+              request.message,
+              localMessage?.attachments,
+            )
           : previous.message,
         updated_at: nowNs(),
       };
-      this.ctx.ingest(applied);
+      this.apply(applied);
       return { applied, previous };
     }
 
@@ -140,7 +160,7 @@ export class ScheduledMessageStatePolicy {
             ? SCHEDULED_MESSAGE_STATUS.Canceled
             : SCHEDULED_MESSAGE_STATUS.Sending,
       };
-      this.ctx.ingest(applied);
+      this.apply(applied);
       return { applied, previous };
     }
 
@@ -163,7 +183,7 @@ export class ScheduledMessageStatePolicy {
     }
 
     if (kind === 'cancel') {
-      this.ctx.ingest({ ...scheduledMessage, status: SCHEDULED_MESSAGE_STATUS.Canceled });
+      this.store({ ...scheduledMessage, status: SCHEDULED_MESSAGE_STATUS.Canceled });
       return;
     }
 
@@ -172,14 +192,14 @@ export class ScheduledMessageStatePolicy {
       if (kind === 'schedule' && optimistic.applied?.id !== scheduledMessage.id) {
         this.revert(optimistic);
       }
-      this.ctx.ingest(scheduledMessage);
+      this.store(scheduledMessage);
       return;
     }
 
     return unhandledKind(kind);
   }
 
-  failure({
+  async failure({
     error,
     kind,
     optimistic = {},
@@ -190,6 +210,14 @@ export class ScheduledMessageStatePolicy {
     optimistic?: ScheduledMessageOptimisticOutcome;
     scheduledMessageId: string | undefined;
   }) {
+    // A request waiting in the offline queue has not failed: the optimistic state stays.
+    if (id && (await this.ctx.isQueued(id, SCHEDULED_PENDING_WHEN_QUEUED[kind]))) {
+      const { applied } = optimistic;
+      // The offline DB keeps what the queue will send, so it shows after a restart too.
+      if (applied && this.ctx.get(applied.id) === applied) this.ctx.persist(applied);
+      return;
+    }
+
     if (kind === 'schedule' || kind === 'sendNow') {
       this.revert(optimistic);
       return;
@@ -203,7 +231,7 @@ export class ScheduledMessageStatePolicy {
 
       const stored = this.ctx.get(id);
       if (stored) {
-        this.ctx.ingest({ ...stored, status: SCHEDULED_MESSAGE_STATUS.Canceled });
+        this.store({ ...stored, status: SCHEDULED_MESSAGE_STATUS.Canceled });
       }
       return;
     }
@@ -216,9 +244,26 @@ export class ScheduledMessageStatePolicy {
     if (!applied || this.ctx.get(applied.id) !== applied) return;
 
     if (previous) {
-      this.ctx.ingest(previous);
+      this.store(previous);
     } else {
+      // A pending copy reaches the offline DB only once its request is queued, and the queue
+      // settles a queued schedule itself, so there is no row to delete.
       this.ctx.remove(applied.id);
     }
+  }
+
+  /** Shows a copy and stores it in the offline DB. */
+  private store(scheduledMessage: LocalScheduledMessage) {
+    this.ctx.ingest(scheduledMessage);
+    this.ctx.persist(scheduledMessage);
+  }
+
+  /**
+   * Shows an optimistic copy. One the server has goes to the offline DB at once, as edits of
+   * messages do. A pending one waits until its request is queued (see {@link failure}).
+   */
+  private apply(applied: LocalScheduledMessage) {
+    this.ctx.ingest(applied);
+    if (!applied.pending) this.ctx.persist(applied);
   }
 }

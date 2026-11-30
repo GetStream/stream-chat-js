@@ -195,6 +195,23 @@ export const toScheduledMessageContent = (
   };
 };
 
+/**
+ * The content an edit leaves: its message whole, as the server applies an edit, so a field it
+ * leaves out is removed. The quoted message the server attached stays while the edit still quotes
+ * it, since an edit carries only its ID.
+ */
+export const toEditedScheduledMessageContent = (
+  previous: ScheduledMessageContentResponse,
+  message: MessageRequest,
+  localAttachments?: LocalMessage['attachments'],
+): ScheduledMessageContentResponse => {
+  const content = toScheduledMessageContent(message, localAttachments);
+  return previous.quoted_message &&
+    content.quoted_message_id === previous.quoted_message_id
+    ? { ...content, quoted_message: previous.quoted_message }
+    : content;
+};
+
 /** The pending copy shown until the server confirms the schedule. */
 export const toLocalScheduledMessage = ({
   cid,

@@ -1188,9 +1188,111 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   };
 
   /**
+   * Folds a change to a message whose schedule is still queued into that schedule, so the replay
+   * creates it once with the change applied. Resolves `false` when no schedule is queued for it.
+   * Send now moves the schedule to now, since the server sends one whose `scheduled_at` has
+   * passed at once (see `SendMessageRequest.scheduled_at`).
+   *
+   * Only a message still `pending` is folded into. A queued request may also have reached the
+   * server (`queueOrRun` runs it after queueing it), and a replayed schedule of a message the
+   * server has returns it as stored, which would drop a change folded into it.
+   */
+  private foldIntoQueuedSchedule = async (
+    task: Extract<
+      PendingTask,
+      { type: 'update-scheduled-message' | 'send-scheduled-message-now' }
+    >,
+  ) => {
+    const [{ id }] = task.payload;
+    if (!this.client.scheduledMessageStore.get(id)?.pending) return false;
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    const scheduleTask = pendingTasks.find(
+      (pending): pending is Extract<PendingTask, { type: 'schedule-message' }> =>
+        pending.type === 'schedule-message',
+    );
+    if (scheduleTask?.id === undefined) return false;
+
+    const [scheduleRequest, ...scheduleRequestOptions] = scheduleTask.payload;
+    const edit = task.type === 'update-scheduled-message' ? task.payload[1] : undefined;
+    // An edit's message replaces the stored one whole, as the server applies it, so a field the
+    // edit leaves out (a removed quote) is gone. Only the ID is the schedule's.
+    const change =
+      task.type === 'send-scheduled-message-now'
+        ? { scheduled_at: new Date() }
+        : {
+            ...(edit?.scheduled_at ? { scheduled_at: edit.scheduled_at } : {}),
+            ...(edit?.message
+              ? { message: { ...edit.message, id: scheduleRequest.message.id } }
+              : {}),
+          };
+
+    await this.updatePendingTask({
+      id: scheduleTask.id,
+      task: {
+        ...scheduleTask,
+        payload: [{ ...scheduleRequest, ...change }, ...scheduleRequestOptions],
+      },
+    });
+    return true;
+  };
+
+  /** Folds a scheduled message edit into the edit already queued for it. */
+  private foldIntoQueuedScheduledMessageUpdate = async (
+    task: Extract<PendingTask, { type: 'update-scheduled-message' }>,
+  ) => {
+    const [{ id }, request = {}] = task.payload;
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    const updateTask = pendingTasks.find(
+      (pending): pending is Extract<PendingTask, { type: 'update-scheduled-message' }> =>
+        pending.type === 'update-scheduled-message',
+    );
+    if (updateTask?.id === undefined) return false;
+
+    const [pathParams, queuedRequest, ...requestOptions] = updateTask.payload;
+    await this.updatePendingTask({
+      id: updateTask.id,
+      task: {
+        ...updateTask,
+        payload: [
+          pathParams,
+          {
+            ...queuedRequest,
+            ...request,
+            // The later edit's message replaces the queued one whole, as the server applies it.
+            message: request.message ?? queuedRequest?.message,
+            scheduled_at: request.scheduled_at ?? queuedRequest?.scheduled_at,
+          },
+          ...requestOptions,
+        ],
+      },
+    });
+    return true;
+  };
+
+  /**
+   * A cancel makes everything queued for that scheduled message moot. A schedule the server never
+   * received is then never created, and the cancel queued in its place replays into a harmless 404.
+   */
+  private dropQueuedScheduledMessageTasks = async (id: string) => {
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    for (const pending of pendingTasks) {
+      if (
+        pending.id !== undefined &&
+        (pending.type === 'schedule-message' ||
+          pending.type === 'update-scheduled-message' ||
+          pending.type === 'send-scheduled-message-now')
+      ) {
+        await this.deletePendingTask({ id: pending.id });
+      }
+    }
+  };
+
+  /**
    * Stores the task. An edit of a never-sent message is folded into its queued send instead. With no
    * queued send, an edit `isMessageUpdateReplayable` refuses (attachments still on local URLs) is
-   * dropped. A mark already queued for the message is not queued again.
+   * dropped. A mark already queued for the message is not queued again. An edit or send now of a
+   * scheduled message whose schedule is queued is folded into that schedule, a second edit into the
+   * queued edit, and a cancel drops everything queued for that scheduled message before it.
    *
    * @param payload.task - The pending task to store.
    */
@@ -1202,6 +1304,25 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
     if (task.type === 'send-message-mark' && (await this.isMessageMarkQueued(task))) {
       return;
+    }
+
+    if (
+      (task.type === 'update-scheduled-message' ||
+        task.type === 'send-scheduled-message-now') &&
+      (await this.foldIntoQueuedSchedule(task))
+    ) {
+      return;
+    }
+
+    if (
+      task.type === 'update-scheduled-message' &&
+      (await this.foldIntoQueuedScheduledMessageUpdate(task))
+    ) {
+      return;
+    }
+
+    if (task.type === 'delete-scheduled-message') {
+      await this.dropQueuedScheduledMessageTasks(task.payload[0].id);
     }
 
     await this.addPendingTask(task);
