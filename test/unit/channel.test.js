@@ -3787,6 +3787,115 @@ describe('reactive channel mute status', () => {
 		// the selector only fires on real transitions — no health.check churn
 		expect(seen).to.eql([false, true, false]);
 	});
+
+	// https://github.com/GetStream/stream-chat-js/issues/1463: the server computes a member's
+	// `notifications_muted` from the same channel mutes and sends no member event when they change.
+	describe('membership.notifications_muted', () => {
+		const ownMember = (notificationsMuted) => ({
+			user_id: 'me',
+			user: { id: 'me' },
+			channel_role: 'channel_member',
+			notifications_muted: notificationsMuted,
+		});
+		const muteThisChannel = () =>
+			client.dispatchEvent({
+				type: 'notification.channel_mutes_updated',
+				me: {
+					channel_mutes: [
+						{
+							channel: { cid: channel.cid },
+							created_at: convertDateToTimestamp('2024-01-01T00:00:00.000Z'),
+						},
+					],
+				},
+			});
+
+		it('follows notification.channel_mutes_updated on the membership and own member entry', () => {
+			channel.state.partialNext({
+				membership: ownMember(false),
+				members: {
+					me: ownMember(false),
+					other: { user_id: 'other', user: { id: 'other' } },
+				},
+			});
+
+			muteThisChannel();
+
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+			expect(channel.state.members.other.notifications_muted).to.be.undefined;
+
+			client.dispatchEvent({
+				type: 'notification.channel_mutes_updated',
+				me: { channel_mutes: [] },
+			});
+
+			expect(channel.state.membership.notifications_muted).to.be.false;
+			expect(channel.state.members.me.notifications_muted).to.be.false;
+		});
+
+		it('corrects a query response that left the server before the mute landed', () => {
+			muteThisChannel();
+
+			channel._initializeState({
+				membership: ownMember(false),
+				members: [ownMember(false)],
+			});
+
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('keeps the stored value of an offline restore, which runs before connection.ok', () => {
+			channel.state.partialNext({ offlineMode: true });
+
+			channel._initializeState({
+				membership: ownMember(true),
+				members: [ownMember(true)],
+			});
+
+			expect(client.mutedChannels).to.eql([]);
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('leaves the membership of a channel the user is not a member of empty', () => {
+			muteThisChannel();
+
+			expect(channel.state.getLatestValue().muteStatus.muted).to.be.true;
+			expect(channel.state.membership).to.eql({});
+		});
+
+		it('keeps the membership and members objects when they already match', () => {
+			channel.state.partialNext({
+				membership: ownMember(true),
+				members: { me: ownMember(true) },
+			});
+			const { membership, members } = channel.state.getLatestValue();
+
+			muteThisChannel();
+
+			expect(channel.state.getLatestValue().muteStatus.muted).to.be.true;
+			expect(channel.state.membership).to.equal(membership);
+			expect(channel.state.members).to.equal(members);
+		});
+
+		it('publishes nothing on a repeated mute update that changes nothing', () => {
+			channel.state.partialNext({
+				membership: ownMember(false),
+				members: { me: ownMember(false) },
+			});
+			muteThisChannel();
+
+			const publishes = vi.fn();
+			const unsubscribe = channel.state.subscribe(publishes);
+			publishes.mockClear(); // subscribe() calls the listener once with the current value
+			muteThisChannel();
+			unsubscribe();
+
+			expect(publishes).not.toHaveBeenCalled();
+		});
+	});
 });
 
 describe('Channels - Constructor', function () {
