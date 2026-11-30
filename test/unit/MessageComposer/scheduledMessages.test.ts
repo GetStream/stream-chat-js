@@ -537,12 +537,16 @@ describe('MessageComposer scheduled messages', () => {
       vi.spyOn(client, 'getAppSettings').mockResolvedValue(appSettings as never);
       const uploadSpy = vi.spyOn(client.uploadManager, 'upload');
       let finishUpload: () => void = () => undefined;
-      vi.spyOn(composer.attachmentManager, 'doUploadRequest').mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            finishUpload = () => resolve({ file: 'https://cdn.example.com/p.png' });
-          }),
-      );
+      let failUpload: (error: Error) => void = () => undefined;
+      const uploadRequest = vi
+        .spyOn(composer.attachmentManager, 'doUploadRequest')
+        .mockImplementation(
+          () =>
+            new Promise((resolve, reject) => {
+              finishUpload = () => resolve({ file: 'https://cdn.example.com/p.png' });
+              failUpload = reject;
+            }),
+        );
       composer.textComposer.setText('photo');
       const uploading = composer.attachmentManager.uploadFile(
         new File([''], 'p.png', { type: 'image/png' }),
@@ -553,26 +557,37 @@ describe('MessageComposer scheduled messages', () => {
       return {
         client,
         composer,
+        failUpload: (error: Error) => failUpload(error),
         finishUpload: () => finishUpload(),
+        uploadRequest,
         uploadSpy,
         uploading,
       };
     };
 
+    /** Waits until the send path has joined the composer's upload. */
+    const joinedBySend = async (uploadSpy: ReturnType<typeof vi.spyOn>) => {
+      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      const [firstCall] = uploadSpy.mock.calls;
+      uploadSpy.mock.calls.forEach(([call]) =>
+        expect(call).toEqual(
+          expect.objectContaining({ id: (firstCall[0] as { id: string }).id }),
+        ),
+      );
+    };
+
     it('joins the composer upload in flight and sends the resolved url', async () => {
-      const { client, composer, finishUpload, uploadSpy, uploading } =
+      const { client, composer, finishUpload, uploadRequest, uploadSpy, uploading } =
         await startComposerUpload();
       const sendSpy = mockScheduledSend(client, generateScheduledMessage());
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
       finishUpload();
       await uploading;
       await scheduling;
 
-      expect(uploadSpy.mock.calls[1][0]).toEqual(
-        expect.objectContaining({ id: uploadSpy.mock.calls[0][0].id }),
-      );
+      expect(uploadRequest).toHaveBeenCalledOnce();
       expect(sentRequest(sendSpy)).toEqual(
         expect.objectContaining({
           message: expect.objectContaining({
@@ -591,7 +606,7 @@ describe('MessageComposer scheduled messages', () => {
       mockScheduledSend(client, scheduledMessage);
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
 
       expect(composer.compositionIsEmpty).toBe(true);
       expect(composer.attachmentManager.attachments).toEqual([]);
@@ -608,7 +623,58 @@ describe('MessageComposer scheduled messages', () => {
       expect(composer.attachmentManager.attachments).toEqual([]);
     });
 
-    it('restores the composition with the interrupted upload failed when scheduling fails', async () => {
+    it('restores the uploaded attachment when scheduling fails after its upload', async () => {
+      const { client, composer, finishUpload, uploadRequest, uploadSpy, uploading } =
+        await startComposerUpload();
+      let rejectSend: (error: Error) => void = () => undefined;
+      const sendSpy = vi.spyOn(client, 'sendMessage').mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            rejectSend = reject;
+          }) as never,
+      );
+
+      const scheduling = composer.scheduleMessage(scheduledAt);
+      await joinedBySend(uploadSpy);
+      finishUpload();
+      await uploading;
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+      rejectSend(new Error('network'));
+
+      await expect(scheduling).resolves.toEqual({
+        error: expect.any(Error),
+        status: 'failed',
+      });
+      expect(composer.textComposer.text).toBe('photo');
+      expect(composer.attachmentManager.attachments).toEqual([
+        expect.objectContaining({
+          image_url: 'https://cdn.example.com/p.png',
+          localMetadata: expect.objectContaining({ uploadState: 'finished' }),
+        }),
+      ]);
+
+      sendSpy.mockResolvedValue({
+        duration: '',
+        message: { id: 'm-1', text: 'photo' },
+        scheduled_message: generateScheduledMessage(),
+      } as never);
+      await expect(composer.scheduleMessage(scheduledAt)).resolves.toEqual(
+        expect.objectContaining({ status: 'scheduled' }),
+      );
+
+      expect(uploadRequest).toHaveBeenCalledOnce();
+      expect(sentRequest(sendSpy)).toEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            attachments: [
+              expect.objectContaining({ image_url: 'https://cdn.example.com/p.png' }),
+            ],
+          }),
+        }),
+      );
+    });
+
+    it('restores the uploaded attachment even when a snapshot is taken while it uploads', async () => {
       const { client, composer, finishUpload, uploadSpy, uploading } =
         await startComposerUpload();
       let rejectSend: (error: Error) => void = () => undefined;
@@ -620,16 +686,38 @@ describe('MessageComposer scheduled messages', () => {
       );
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
+      // A command typed meanwhile captures a snapshot of the now empty composer.
+      composer.captureSnapshot();
       finishUpload();
       await uploading;
       await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
       rejectSend(new Error('network'));
+      await scheduling;
+
+      expect(composer.attachmentManager.attachments).toEqual([
+        expect.objectContaining({
+          image_url: 'https://cdn.example.com/p.png',
+          localMetadata: expect.objectContaining({ uploadState: 'finished' }),
+        }),
+      ]);
+    });
+
+    it('restores an attachment whose upload failed as failed', async () => {
+      const { client, composer, failUpload, uploadSpy, uploading } =
+        await startComposerUpload();
+      const sendSpy = vi.spyOn(client, 'sendMessage');
+
+      const scheduling = composer.scheduleMessage(scheduledAt);
+      await joinedBySend(uploadSpy);
+      failUpload(new Error('upload failed'));
+      await uploading;
 
       await expect(scheduling).resolves.toEqual({
         error: expect.any(Error),
         status: 'failed',
       });
+      expect(sendSpy).not.toHaveBeenCalled();
       expect(composer.textComposer.text).toBe('photo');
       expect(composer.attachmentManager.attachments).toEqual([
         expect.objectContaining({

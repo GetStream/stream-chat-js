@@ -225,10 +225,9 @@ export class ScheduledMessageComposition extends WithSubscriptions {
     let restorePoint: ScheduledSubmitRestorePoint | null = null;
 
     if (!failedScheduledMessage) {
-      restorePoint = {
-        snapshot: composer.getSnapshotKeepingUploads(),
-        state: composer.state.getLatestValue(),
-      };
+      const snapshot = composer.getSnapshotKeepingUploads();
+      composer.attachmentManager.keepUploadResults(snapshot.attachmentManager);
+      restorePoint = { snapshot, state: composer.state.getLatestValue() };
 
       composer.releaseSubmittedComposition();
     }
