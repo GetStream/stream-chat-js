@@ -156,8 +156,8 @@ const updateLists: EventHandlerPipelineHandler<EventHandlerContext> = async ({
 
 /**
  * Re-inserts a loaded channel whose data changed in place (`channel.updated`, `channel.truncated`,
- * `channel.rewound`), so lists sorted or filtered by a changed field move or drop it. Unknown
- * channels are ignored.
+ * `channel.rewound`, `notification.channel_rewound`), so lists sorted or filtered by a changed field
+ * move or drop it. Unknown channels are ignored.
  */
 const reinsertItem: EventHandlerPipelineHandler<EventHandlerContext> = ({
   event,
@@ -189,10 +189,19 @@ const channelTruncatedHandler: LabeledEventHandler<EventHandlerContext> = {
   id: 'ChannelManager:default-handler:channel.truncated',
 };
 
-// a rewind moves the channel's `last_message_at` back
+// A rewind moves the channel's latest message and `last_message_at` back and can lower its unread
+// count. The channel removes the hidden messages it holds before this runs, so the sort keys are the
+// new ones; a watched channel is routed again once its reload has refreshed the read state.
 const channelRewoundHandler: LabeledEventHandler<EventHandlerContext> = {
   handle: reinsertItem,
   id: 'ChannelManager:default-handler:channel.rewound',
+};
+
+// The same for members that are not watching: every list, not only those that depend on the read
+// state, as the latest message (preview and sort key) moved too.
+const notificationChannelRewoundHandler: LabeledEventHandler<EventHandlerContext> = {
+  handle: reinsertItem,
+  id: 'ChannelManager:default-handler:notification.channel_rewound',
 };
 
 // a hard delete of the last message might move the channel's `last_message_at` back
@@ -413,8 +422,7 @@ export class ChannelManager extends WithSubscriptions {
     'message.read_locally': [readStateChangedHandler],
     'notification.added_to_channel': [notificationAddedToChannelHandler],
     'notification.channel_mutes_updated': [notificationChannelMutesUpdatedHandler],
-    // carries the own unread count after the rewind took the hidden messages out of it
-    'notification.channel_rewound': [readStateChangedHandler],
+    'notification.channel_rewound': [notificationChannelRewoundHandler],
     'notification.mark_read': [readStateChangedHandler],
     'notification.mark_unread': [readStateChangedHandler],
     'notification.message_new': [notificationMessageNewHandler],

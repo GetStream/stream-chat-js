@@ -2019,6 +2019,43 @@ export class MessageIntervalPaginator extends BasePaginator<
     return deletedMessages;
   };
 
+  /**
+   * Removes the loaded messages a rewind hid (`channel.rewound`, `notification.channel_rewound`),
+   * across all intervals: those created after the target message `messageId`, up to the rewind's
+   * `rewoundAt`, and the target itself when `inclusive`. Unsent and failed messages stay: the server
+   * never had them. Returns the removed messages, as they were before. Returns `null`, removing
+   * nothing, when the target message is not loaded: the hidden range is then unknown.
+   */
+  removeRewoundMessages = ({
+    inclusive,
+    messageId,
+    rewoundAt,
+  }: {
+    inclusive: boolean;
+    messageId: string;
+    rewoundAt: TimestampNS;
+  }): LocalMessage[] | null => {
+    const targetAt = getMessageCreatedAtTimestamp(this.getItem(messageId));
+    if (targetAt === null) return null;
+
+    const removed = this._itemIndex.values().filter((message) => {
+      if (!this.isServerConfirmedMessage(message)) return false;
+      if (message.id === messageId) return inclusive;
+      const createdAt = getMessageCreatedAtTimestamp(message);
+      return createdAt !== null && createdAt > targetAt && createdAt <= rewoundAt;
+    });
+    if (!removed.length) return removed;
+
+    // Coalesce: one emit for the active interval and one shared-store flush.
+    this.batch(
+      () => {
+        for (const message of removed) this.removeItem({ id: message.id });
+      },
+      { coalesce: true },
+    );
+    return removed;
+  };
+
   /** Updates the quoted-message snapshot of every cached message that quotes `message`. */
   reflectQuotedMessageUpdate = (message: LocalMessage) => {
     const cachedMessages = this._itemIndex.values();

@@ -16,6 +16,8 @@ import {
   createPriorityOwnershipResolver,
 } from '../../src/ChannelManager';
 import { convertDateToTimestamp } from './test-utils/time';
+import { generateMsg } from './test-utils/generateMessage';
+import { formatMessage } from '../../src/utils';
 
 describe('ChannelManager', () => {
   let client: StreamChat;
@@ -1654,6 +1656,7 @@ describe('ChannelManager', () => {
     'channel.updated',
     'channel.truncated',
     'channel.rewound',
+    'notification.channel_rewound',
   ] as EventTypes[])('event %s', (eventType) => {
     it('re-inserts the channel into matching lists and removes it from the rest', async () => {
       const channelManager = useClientManager();
@@ -1697,6 +1700,59 @@ describe('ChannelManager', () => {
       expect(watchSpy).not.toHaveBeenCalled();
       expect(ingestItemSpy).not.toHaveBeenCalled();
     });
+  });
+
+  it('moves a channel down a list sorted by last_message_at when a rewind hides its newest messages', async () => {
+    const at = (minute: number) => new Date(Date.UTC(2020, 0, 1, 0, minute));
+    const paginator = new ChannelPaginator({
+      client,
+      filters: { type: 'messaging' },
+      sort: [{ direction: -1, field: 'last_message_at' }],
+    });
+    const seed = (cid: string, messages: Array<[string, number]>) => {
+      const channel = makeChannel(cid);
+      channel.messagePaginator.ingestPage({
+        page: messages.map(([id, minute]) =>
+          formatMessage(generateMsg({ id, cid, date: at(minute) })),
+        ),
+        isHead: true,
+        isTail: true,
+        setActive: true,
+      });
+      client.channelManager.getOrCreateChannel(channel.cid, () => channel);
+      return channel;
+    };
+    const rewound = seed('messaging:rewound', [
+      ['x1', 1],
+      ['x5', 5],
+    ]);
+    const other = seed('messaging:other', [['y3', 3]]);
+    paginator.setItems({
+      isFirstPage: true,
+      isLastPage: true,
+      valueOrFactory: [rewound, other],
+    });
+    const channelManager = useClientManager({ paginators: [paginator] });
+    channelManager.registerSubscriptions();
+
+    client.dispatchEvent({
+      channel: { last_message_at: convertDateToTimestamp(at(1)) },
+      cid: rewound.cid,
+      created_at: convertDateToTimestamp(new Date()),
+      rewind: {
+        created_at: convertDateToTimestamp(at(6)),
+        hidden_count_at_rewind: 1,
+        id: 'rewind-id',
+        inclusive: false,
+        message_id: 'x1',
+      },
+      type: 'notification.channel_rewound',
+    } as any);
+
+    await vi.waitFor(() => {
+      expect(paginator.items?.map((c) => c.cid)).toEqual([other.cid, rewound.cid]);
+    });
+    expect(rewound.messagePaginator.latestMessage?.id).toBe('x1');
   });
 
   it('moves a channel in a list sorted by name after channel.updated renames it', async () => {
@@ -2279,7 +2335,23 @@ describe('ChannelManager', () => {
 
     it('drops a channel a rewind left without unread messages', async () => {
       const channel = makeChannel('messaging:303');
-      seedUnread(channel);
+      const at = (minute: number) => new Date(Date.UTC(2020, 0, 1, 0, minute));
+      channel.messagePaginator.ingestPage({
+        page: [
+          generateMsg({ id: 'target', cid: channel.cid, date: at(1) }),
+          generateMsg({ id: 'hidden', cid: channel.cid, date: at(2) }),
+        ].map((m) => formatMessage(m)),
+        isHead: true,
+        isTail: true,
+        setActive: true,
+      });
+      channel.state.read = {
+        [client.userId as string]: {
+          last_read: convertDateToTimestamp(at(1)),
+          unread_messages: 1,
+          user: { id: client.userId as string },
+        },
+      };
       const { paginator } = loadedUnreadList(channel);
 
       expect(paginator.items).toHaveLength(1);
@@ -2289,9 +2361,17 @@ describe('ChannelManager', () => {
         channel_type: channel.type,
         cid: channel.cid,
         created_at: convertDateToTimestamp(new Date()),
+        rewind: {
+          created_at: convertDateToTimestamp(at(3)),
+          hidden_count_at_rewind: 1,
+          id: 'rewind-id',
+          inclusive: false,
+          message_id: 'target',
+        },
         type: 'notification.channel_rewound',
-        unread_count: 0,
-      });
+        // the user's total unread count, not this channel's
+        unread_count: 7,
+      } as any);
 
       await vi.waitFor(() => {
         expect(paginator.items).toHaveLength(0);

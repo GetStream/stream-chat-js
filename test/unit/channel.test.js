@@ -8,6 +8,7 @@ import sinon from 'sinon';
 import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse';
 
 import { Channel, ChannelState, ChannelWatchStatus, StreamChat } from '../../src';
+import { StateStore } from '@stream-io/state-store';
 import { StableWSConnection } from '../../src/connection';
 import {
 	DEFAULT_QUERY_CHANNEL_MESSAGE_LIST_PAGE_SIZE,
@@ -2322,8 +2323,10 @@ describe('Channel _handleChannelEvent', function () {
 
 	describe('channel.rewound', () => {
 		const at = (minute) => new Date(Date.UTC(2020, 0, 1, 0, minute, 0));
-		const msg = (id, minute) => generateMsg({ id, cid: channel.cid, date: at(minute) });
-		const rewoundEvent = (overrides = {}) => ({
+		const msg = (id, minute, overrides = {}) =>
+			generateMsg({ id, cid: channel.cid, date: at(minute), ...overrides });
+		const ids = () => channel.messagePaginator.items.map((m) => m.id);
+		const rewoundEvent = ({ rewind = {}, ...overrides } = {}) => ({
 			type: 'channel.rewound',
 			cid: channel.cid,
 			channel: { last_message_at: convertDateToTimestamp(at(2)) },
@@ -2333,9 +2336,16 @@ describe('Channel _handleChannelEvent', function () {
 				inclusive: false,
 				hidden_count_at_rewind: 2,
 				created_at: convertDateToTimestamp(at(5)),
+				...rewind,
 			},
 			...overrides,
 		});
+		const reloadResponse = (messages, extra = {}) =>
+			generateChannel({
+				channel: { id: channel.id, type: channel.type },
+				messages,
+				...extra,
+			});
 
 		beforeEach(() => {
 			// `reload()` re-watches, and `watch()` waits for a live socket.
@@ -2346,50 +2356,151 @@ describe('Channel _handleChannelEvent', function () {
 			vi.restoreAllMocks();
 		});
 
-		it('drops the rewound messages by reloading the newest messages', async () => {
+		it('removes the hidden messages at once, then reloads the newest messages', async () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
-			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
-				generateChannel({
-					channel: { id: channel.id, type: channel.type },
-					messages: [msg('m1', 1), msg('m2', 2)],
+			const getOrCreate = vi
+				.spyOn(channel, 'getOrCreate')
+				.mockResolvedValue(reloadResponse([msg('m1', 1), msg('m2', 2)]));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			// before the reload resolves: lists routing the channel on this event see the new latest
+			expect(ids()).toEqual(['m1', 'm2']);
+			expect(channel.messagePaginator.latestMessage?.id).toBe('m2');
+			expect(channel.messagePaginator.latestMessageAt).toBe(
+				convertDateToTimestamp(at(2)),
+			);
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
+		});
+
+		it('removes the target too when the rewind is inclusive', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
+			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(reloadResponse([msg('m1', 1)]));
+
+			channel._handleChannelEvent(rewoundEvent({ rewind: { inclusive: true } }));
+
+			expect(ids()).toEqual(['m1']);
+		});
+
+		it('keeps failed messages and messages created after the rewind', () => {
+			seedLatestWindow(channel, [
+				msg('m1', 1),
+				msg('m2', 2),
+				msg('m3', 3),
+				msg('failed', 4, { status: 'failed' }),
+				msg('m6', 6),
+			]);
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(ids()).toEqual(['m1', 'm2', 'failed', 'm6']);
+		});
+
+		it('falls back to the reload when the target message is not loaded', async () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
+				reloadResponse([msg('m1', 1), msg('m2', 2)]),
+			);
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(ids()).toEqual(['m3', 'm4']);
+			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
+		});
+
+		it('removes hidden pinned messages', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
+			seedPinned([
+				makePinned('m1', at(1).toISOString()),
+				makePinned('m3', at(3).toISOString()),
+			]);
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(pinnedIds()).toEqual(['m1']);
+		});
+
+		it('lowers the own unread count by the hidden unread messages, then takes the reloaded one', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+			channel.state.read = {
+				[user.id]: {
+					user: { id: user.id },
+					last_read: convertDateToTimestamp(at(1)),
+					unread_messages: 3,
+				},
+			};
+			let resolveReload;
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(
+				new Promise((resolve) => {
+					resolveReload = () =>
+						resolve(
+							reloadResponse([msg('m1', 1), msg('m2', 2)], {
+								read: [
+									{
+										user: { id: user.id },
+										last_read: convertDateToTimestamp(at(2)),
+										unread_messages: 0,
+									},
+								],
+							}),
+						);
 				}),
 			);
 
 			channel._handleChannelEvent(rewoundEvent());
 
-			expect(getOrCreate).toHaveBeenCalledTimes(1);
+			expect(channel.state.read[user.id].unread_messages).toBe(1);
+			resolveReload();
 			await vi.waitFor(() => {
-				expect(channel.messagePaginator.items.map((m) => m.id)).toEqual(['m1', 'm2']);
+				expect(channel.state.read[user.id].unread_messages).toBe(0);
 			});
-			expect(channel.messagePaginator.getItem('m3')).toBeUndefined();
-			expect(channel.messagePaginator.getItem('m4')).toBeUndefined();
 		});
 
-		it('takes the own unread count from the reloaded read state', async () => {
-			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
-			seedOwnUnreadCount(channel, 2);
+		it('keeps the unread snapshot for the messages the rewind did not hide', async () => {
+			seedLatestWindow(channel, [msg('m0', 0), msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
+			channel.state.read = {
+				[user.id]: {
+					user: { id: user.id },
+					last_read: convertDateToTimestamp(at(3)),
+					last_read_message_id: 'm3',
+					unread_messages: 0,
+				},
+			};
+			// opened with 3 unread, then marked read
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(0)),
+				lastReadMessageId: 'm0',
+				unreadCount: 3,
+			});
 			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
-				generateChannel({
-					channel: { id: channel.id, type: channel.type },
-					messages: [msg('m1', 1), msg('m2', 2)],
+				reloadResponse([msg('m0', 0), msg('m1', 1), msg('m2', 2)], {
 					read: [
 						{
 							user: { id: user.id },
-							last_read: convertDateToTimestamp(at(1)),
-							unread_messages: 1,
+							last_read: convertDateToTimestamp(at(3)),
+							unread_messages: 0,
 						},
 					],
 				}),
 			);
+			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
 
 			channel._handleChannelEvent(rewoundEvent());
 
-			await vi.waitFor(() => {
-				expect(channel.state.read[user.id].unread_messages).to.equal(1);
+			await vi.waitFor(() => expect(ingestChannel).toHaveBeenCalledWith(channel));
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(0)),
+				lastReadMessageId: 'm0',
+				unreadCount: 2,
 			});
 		});
 
-		it('takes the unread snapshot again, so it no longer points at a hidden message', async () => {
+		it('clears snapshot IDs that point at a hidden message', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
 			channel.messagePaginator.setUnreadSnapshot({
 				firstUnreadMessageId: 'm3',
@@ -2397,37 +2508,138 @@ describe('Channel _handleChannelEvent', function () {
 				lastReadMessageId: 'm2',
 				unreadCount: 1,
 			});
-			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
-				generateChannel({
-					channel: { id: channel.id, type: channel.type },
-					messages: [msg('m1', 1), msg('m2', 2)],
-					read: [
-						{
-							user: { id: user.id },
-							last_read: convertDateToTimestamp(at(2)),
-							last_read_message_id: 'm2',
-							unread_messages: 0,
-						},
-					],
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(2)),
+				lastReadMessageId: 'm2',
+				unreadCount: 0,
+			});
+		});
+
+		it('clears a snapshot ID the fallback reload removed, and only after it reloaded', async () => {
+			// the target m2 is not loaded, so the hidden range is unknown until the reload
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: 'm4',
+				lastReadAt: convertDateToTimestamp(at(1)),
+				lastReadMessageId: 'm1',
+				unreadCount: 3,
+			});
+			let resolveReload;
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(
+				new Promise((resolve) => {
+					resolveReload = () => resolve(reloadResponse([msg('m1', 1), msg('m2', 2)]));
 				}),
 			);
 
 			channel._handleChannelEvent(rewoundEvent());
 
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue()
+					.firstUnreadMessageId,
+			).toBe('m4');
+			resolveReload();
 			await vi.waitFor(() => {
-				expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
-					firstUnreadMessageId: null,
-					lastReadAt: convertDateToTimestamp(at(2)),
-					lastReadMessageId: 'm2',
-					unreadCount: 0,
-				});
+				expect(
+					channel.messagePaginator.unreadStateSnapshot.getLatestValue()
+						.firstUnreadMessageId,
+				).toBeNull();
+			});
+			// not loaded before the reload: nothing says it is gone
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue().lastReadMessageId,
+			).toBe('m1');
+		});
+
+		it('leaves the snapshot and the lists alone when nothing reloaded', async () => {
+			channel.initialized = false;
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: 'm9',
+				lastReadAt: convertDateToTimestamp(at(2)),
+				lastReadMessageId: 'm8',
+				unreadCount: 4,
+			});
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
+			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
+			const reload = vi.spyOn(channel, 'reload');
+
+			channel._handleChannelEvent(rewoundEvent());
+			await reload.mock.results[0].value;
+			await Promise.resolve();
+
+			expect(getOrCreate).not.toHaveBeenCalled();
+			expect(ingestChannel).not.toHaveBeenCalled();
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
+				firstUnreadMessageId: 'm9',
+				lastReadAt: convertDateToTimestamp(at(2)),
+				lastReadMessageId: 'm8',
+				unreadCount: 4,
 			});
 		});
 
-		it('takes the channel data from the event and keeps the fields it leaves out', () => {
-			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
-				generateChannel({ channel: { id: channel.id, type: channel.type } }),
+		it('reloads once more when it arrives while a reload runs', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			const resolvers = [];
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolvers.push(resolve);
+					}),
 			);
+			const running = channel.reload();
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+
+			// two rewinds during the running reload share one trailing reload
+			channel._handleChannelEvent(rewoundEvent({ rewind: { message_id: 'm1' } }));
+			channel._handleChannelEvent(rewoundEvent({ rewind: { message_id: 'm1' } }));
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+
+			// the running request predates the rewind: it still has m2
+			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2)]));
+			await running;
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
+			resolvers[1](reloadResponse([msg('m1', 1)]));
+			await vi.waitFor(() => expect(ids()).toEqual(['m1']));
+			expect(getOrCreate).toHaveBeenCalledTimes(2);
+		});
+
+		it("flags the channel's threads stale", () => {
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+			const makeThread = (threadChannel) => ({
+				channel: threadChannel,
+				state: new StateStore({ isStateStale: false }),
+			});
+			const own = makeThread(channel);
+			const other = makeThread(client.channel('messaging', 'other'));
+			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([own, other]);
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(own.state.getLatestValue().isStateStale).toBe(true);
+			expect(other.state.getLatestValue().isStateStale).toBe(false);
+		});
+
+		it('deletes the hidden messages from the offline DB', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+			const hardDeleteMessages = vi.fn().mockResolvedValue([]);
+			client.offlineDb = { hardDeleteMessages };
+
+			try {
+				channel._handleChannelEvent(rewoundEvent());
+			} finally {
+				client.offlineDb = undefined;
+			}
+
+			expect(hardDeleteMessages).toHaveBeenCalledWith({ ids: ['m3', 'm4'] });
+		});
+
+		it('takes the channel data from the event and keeps the fields it leaves out', () => {
+			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(reloadResponse([]));
 			channel.data = { ...channel.data, hidden: false };
 			const lastMessageAt = convertDateToTimestamp(at(2));
 
@@ -2439,33 +2651,57 @@ describe('Channel _handleChannelEvent', function () {
 	});
 
 	describe('notification.channel_rewound', () => {
-		it('sets the own unread count from the event without querying the channel', () => {
-			seedOwnUnreadCount(channel, 4);
+		const at = (minute) => new Date(Date.UTC(2020, 0, 1, 0, minute, 0));
+		const msg = (id, minute) => generateMsg({ id, cid: channel.cid, date: at(minute) });
+		const notificationEvent = (overrides = {}) => ({
+			type: 'notification.channel_rewound',
+			cid: channel.cid,
+			channel: { last_message_at: convertDateToTimestamp(at(2)) },
+			rewind: {
+				id: 'rewind-id',
+				message_id: 'm2',
+				inclusive: false,
+				hidden_count_at_rewind: 2,
+				created_at: convertDateToTimestamp(at(5)),
+			},
+			// the user's total unread count across channels
+			unread_count: 41,
+			...overrides,
+		});
+
+		it('removes the hidden messages without querying the channel', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
 			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
 
-			channel._handleChannelEvent({
-				type: 'notification.channel_rewound',
-				cid: channel.cid,
-				channel: { last_message_at: convertDateToTimestamp('2020-01-01T00:02:00.000Z') },
-				unread_count: 1,
-			});
+			channel._handleChannelEvent(notificationEvent());
 
-			expect(channel.state.read[user.id].unread_messages).to.equal(1);
-			expect(channel.data.last_message_at).to.equal(
-				convertDateToTimestamp('2020-01-01T00:02:00.000Z'),
-			);
+			expect(channel.messagePaginator.items.map((m) => m.id)).toEqual(['m1', 'm2']);
+			expect(channel.messagePaginator.latestMessage?.id).toBe('m2');
+			expect(channel.data.last_message_at).to.equal(convertDateToTimestamp(at(2)));
 			expect(getOrCreate).not.toHaveBeenCalled();
 			getOrCreate.mockRestore();
 		});
 
-		it('keeps the own unread count when the event carries none', () => {
+		it("does not take the user's total unread count as the channel's", () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+			channel.state.read = {
+				[user.id]: {
+					user: { id: user.id },
+					last_read: convertDateToTimestamp(at(1)),
+					unread_messages: 3,
+				},
+			};
+
+			channel._handleChannelEvent(notificationEvent());
+
+			// m3 and m4 were unread and are hidden; m2 stays unread
+			expect(channel.state.read[user.id].unread_messages).to.equal(1);
+		});
+
+		it('leaves the own unread count alone when the hidden range is unknown', () => {
 			seedOwnUnreadCount(channel, 4);
 
-			channel._handleChannelEvent({
-				type: 'notification.channel_rewound',
-				cid: channel.cid,
-				channel: {},
-			});
+			channel._handleChannelEvent(notificationEvent({ rewind: undefined }));
 
 			expect(channel.state.read[user.id].unread_messages).to.equal(4);
 		});
@@ -6649,7 +6885,7 @@ describe('Channel.reload', () => {
 			}),
 		);
 
-		await expect(channel.reload()).resolves.toBeUndefined();
+		await expect(channel.reload()).resolves.toBe(true);
 
 		expect(channel.messagePaginator.items.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']);
 	});
@@ -6888,7 +7124,7 @@ describe('Channel.reload', () => {
 		vi.spyOn(channel, 'runWatchQuery').mockResolvedValue({ messages: [msg('m1', 1)] });
 
 		// Guards the `offlineDb ? ... : []` branch: no offline DB must not mean a crash or a stray await.
-		await expect(channel.reload()).resolves.toBeUndefined();
+		await expect(channel.reload()).resolves.toBe(true);
 	});
 
 	it('merges the fetched page into a channel whose only message was ingested live', async () => {
