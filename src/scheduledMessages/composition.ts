@@ -243,7 +243,8 @@ export const toLocalScheduledMessage = ({
     pending: true,
     scheduled_at: dateToNs(scheduledAt),
     status: SCHEDULED_MESSAGE_STATUS.Scheduled,
-    updated_at: now,
+    // the server's clock orders copies, so any copy from the server replaces this one
+    updated_at: 0 as typeof now,
     user,
   };
 };

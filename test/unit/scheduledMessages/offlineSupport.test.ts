@@ -437,6 +437,32 @@ describe('scheduled messages with offline support', () => {
       ).toBeGreaterThan(0);
     });
 
+    it('does not store a late send-now response for a message sent meanwhile', async () => {
+      const { channel, client, db } = setup();
+      const sm = generateScheduledMessage({ id: 'sm-6' });
+      channel.scheduledMessagesPaginator.hydrate([sm]);
+      client.wsConnection._setStatus({ connectionId: 'online', isHealthy: true });
+      const response = deferred<never>();
+      vi.spyOn(client, 'sendScheduledMessageNow').mockReturnValue(response.promise);
+
+      const sending = channel.messageOperations.sendScheduledMessageNow('sm-6');
+      await flush();
+      channel.scheduledMessagesPaginator.ingestItem({
+        ...sm,
+        status: 'sent' as never,
+        updated_at: msToNs(Date.now() + 1000),
+      });
+      response.resolve({
+        duration: '',
+        scheduled_message: { ...sm, status: 'sending' },
+      } as never);
+      await sending;
+      await flush();
+
+      expect(listed(channel.scheduledMessagesPaginator)).toEqual([]);
+      expect(db.upsertScheduledMessages).not.toHaveBeenCalled();
+    });
+
     describe('whose queued schedule already reached the server', () => {
       // `queueOrRun` runs a request after queueing it, so a schedule can land with its task queued.
       const landedSchedule = (context: ReturnType<typeof setup>, id: string) => {

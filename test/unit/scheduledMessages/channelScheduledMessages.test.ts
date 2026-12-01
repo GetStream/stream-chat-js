@@ -1682,6 +1682,49 @@ describe('optimistic scheduled message operations', () => {
       expect(all.items).toEqual([sm]);
     });
 
+    it("takes the server's copy over the client copy with a device clock ahead of the server", async () => {
+      const { channel, client } = setup();
+      channel.scheduledMessagesPaginator.hydrate([]);
+      const all = registerList(client);
+      const request = holdRequest(client, 'sendMessage');
+
+      const scheduling = channel.messageOperations.scheduleMessage({
+        message: { id: 'sm-1', text: 'later' },
+        options: { scheduled_at: inAnHour() },
+      });
+      const sm = generateScheduledMessage({
+        id: 'sm-1',
+        updated_at: msToNs(Date.now() - 60 * 1000),
+      });
+      request.resolve({ duration: '', message: { id: 'sm-1' }, scheduled_message: sm });
+      await scheduling;
+
+      expect(listed(channel)).toEqual([sm]);
+      expect(all.items).toEqual([sm]);
+    });
+
+    it("takes the server's answer to an edit with a device clock ahead of the server", async () => {
+      const { channel, client } = setup();
+      const sm = generateScheduledMessage({
+        updated_at: msToNs(Date.now() - 120 * 1000),
+      });
+      channel.scheduledMessagesPaginator.hydrate([sm]);
+      const request = holdRequest(client, 'updateScheduledMessage');
+
+      const updating = channel.messageOperations.updateScheduledMessage(sm.id, {
+        request: { message: { text: 'edited' } },
+      });
+      const updated = {
+        ...sm,
+        message: { ...sm.message, text: 'edited' },
+        updated_at: msToNs(Date.now() - 60 * 1000),
+      };
+      request.resolve({ duration: '', scheduled_message: updated });
+      await updating;
+
+      expect(listed(channel)).toEqual([updated]);
+    });
+
     it('removes the client copy from every list when the request fails', async () => {
       const { channel, client } = setup();
       channel.scheduledMessagesPaginator.hydrate([]);

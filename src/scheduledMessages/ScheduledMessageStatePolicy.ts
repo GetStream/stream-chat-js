@@ -1,7 +1,7 @@
 import { SCHEDULED_MESSAGE_STATUS } from './constants';
 import { toEditedScheduledMessageContent, toLocalScheduledMessage } from './composition';
 import { isScheduledMessageNotFoundError } from './errors';
-import { dateToNs, nowNs } from '../utils/time';
+import { dateToNs } from '../utils/time';
 import type { LocalMessage, MessageRequest, UserResponse } from '../types';
 import type { QueueableType } from '../offline-support/types';
 import type {
@@ -152,7 +152,6 @@ export class ScheduledMessageStatePolicy {
             )
           : previous.message,
         requestState: 'inFlight',
-        updated_at: nowNs(),
       };
       this.ctx.ingest(applied);
       return { applied, previous };
