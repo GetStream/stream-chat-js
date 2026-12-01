@@ -222,6 +222,7 @@ export class ScheduledMessageStatePolicy {
     return unhandledKind(kind);
   }
 
+  /** Resolves with whether the request waits in the offline queue. */
   async failure({
     error,
     kind,
@@ -232,7 +233,7 @@ export class ScheduledMessageStatePolicy {
     kind: ScheduledMessageOperationKind;
     optimistic?: ScheduledMessageOptimisticOutcome;
     scheduledMessageId: string | undefined;
-  }) {
+  }): Promise<boolean> {
     // A request waiting in the offline queue has not failed: the optimistic state stays.
     if (id && (await this.ctx.isQueued(id, SCHEDULED_PENDING_WHEN_QUEUED[kind]))) {
       const { applied } = optimistic;
@@ -240,25 +241,25 @@ export class ScheduledMessageStatePolicy {
       if (applied && this.ctx.get(applied.id) === applied) {
         this.store(withLocalMetadata(applied, { requestState: 'queued' }));
       }
-      return;
+      return true;
     }
 
     if (kind === 'schedule' || kind === 'sendNow') {
       this.revert(optimistic);
-      return;
+      return false;
     }
 
     if (kind === 'update' || kind === 'cancel') {
       if (!id || !isScheduledMessageNotFoundError(error)) {
         this.revert(optimistic);
-        return;
+        return false;
       }
 
       const stored = this.ctx.get(id);
       if (stored) {
         this.store({ ...stored, status: SCHEDULED_MESSAGE_STATUS.Canceled });
       }
-      return;
+      return false;
     }
 
     return unhandledKind(kind);

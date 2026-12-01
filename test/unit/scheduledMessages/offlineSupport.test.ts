@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  isQueuedRequestError,
   PendingTask,
   ScheduledMessagePaginator,
   ScheduledMessageResponse,
@@ -309,6 +310,37 @@ describe('scheduled messages with offline support', () => {
       ]);
     });
 
+    it('rejects every queued operation with an error marked as queued', async () => {
+      const { channel, goOffline } = setup();
+      channel.scheduledMessagesPaginator.hydrate([
+        generateScheduledMessage({ id: 'sm-edit' }),
+        generateScheduledMessage({ id: 'sm-send' }),
+        generateScheduledMessage({ id: 'sm-cancel' }),
+      ]);
+      goOffline();
+      const { messageOperations } = channel;
+
+      const errors = [
+        await messageOperations
+          .scheduleMessage({
+            message: { id: 'sm-new', text: 'later' },
+            options: { scheduled_at: inHours(1) },
+          })
+          .catch((error: unknown) => error),
+        await messageOperations
+          .updateScheduledMessage('sm-edit', { request: { message: { text: 'edited' } } })
+          .catch((error: unknown) => error),
+        await messageOperations
+          .sendScheduledMessageNow('sm-send')
+          .catch((error: unknown) => error),
+        await messageOperations
+          .deleteScheduledMessage('sm-cancel')
+          .catch((error: unknown) => error),
+      ];
+
+      expect(errors.map(isQueuedRequestError)).toEqual([true, true, true, true]);
+    });
+
     it("replaces a queued edit's message with the next edit's, keeping its time", async () => {
       const { channel, goOffline, tasks } = setup();
       channel.scheduledMessagesPaginator.hydrate([
@@ -524,13 +556,13 @@ describe('scheduled messages with offline support', () => {
       channel.scheduledMessagesPaginator.hydrate([sm]);
       vi.spyOn(client, 'updateScheduledMessage').mockRejectedValue(generateAPIError(4));
 
-      await expect(
-        channel.messageOperations.updateScheduledMessage('sm-5', {
-          request: { message: { text: 'rejected' } },
-        }),
-      ).rejects.toThrow();
+      const error = await channel.messageOperations
+        .updateScheduledMessage('sm-5', { request: { message: { text: 'rejected' } } })
+        .catch((error: unknown) => error);
       await flush();
 
+      expect(error).toBeInstanceOf(Error);
+      expect(isQueuedRequestError(error)).toBe(false);
       expect(tasks).toEqual([]);
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([sm]);
       expect(db.upsertScheduledMessages.mock.lastCall?.[0].scheduledMessages).toEqual([
