@@ -1,5 +1,4 @@
 /* eslint no-unused-vars: "off" */
-/* global process */
 
 import type { AxiosInstance, AxiosRequestConfig } from 'axios';
 import axios from 'axios';
@@ -22,6 +21,7 @@ import {
   sanitizeOutgoingAttachments,
 } from './utils';
 import { nowNs } from './utils/time';
+import { readInjectedClientBundle, readInjectedVersion } from './version';
 import { normalizeUploadFile } from './upload-utils';
 
 import type {
@@ -76,7 +76,11 @@ import {
 } from './connection';
 import { MessageDeliveryReporter } from './messageDelivery';
 import { NotificationManager } from './notifications';
+import { MessageMarkManager } from './messageMarks';
 import { ReminderManager } from './reminders';
+import { ScheduledMessagePaginatorsManager } from './scheduledMessages';
+import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
+import type { LocalScheduledMessage } from './scheduledMessages/types';
 import type { AbstractOfflineDB } from './offline-support';
 import { FixedSizeQueueCache } from './utils/FixedSizeQueueCache';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
@@ -162,6 +166,10 @@ export class StreamChat extends ChatApi {
    * request with `watch` or `presence` waits here for the handshake (see `requiresConnectionId`).
    */
   connectionIdManager: ConnectionIdManager;
+  /** Scheduled message lists the integrator registers; a channel's own list is on the channel. */
+  scheduledMessagePaginators: ScheduledMessagePaginatorsManager;
+  /** One canonical copy of each listed scheduled message, shared by every scheduled message list. */
+  scheduledMessageStore: EntityStore<LocalScheduledMessage>;
   /**
    * Client-global store with one canonical copy of each message. The channel and thread paginators
    * read and write messages through it, so a message held in several of them stays consistent.
@@ -170,6 +178,8 @@ export class StreamChat extends ChatApi {
   offlineDb?: AbstractOfflineDB;
   notifications: NotificationManager;
   reminders: ReminderManager;
+  /** The lists of who marked a message, kept current for the session. */
+  messageMarks: MessageMarkManager;
   axiosInstance: AxiosInstance;
   baseURL?: string;
   cleaningIntervalRef?: ReturnType<typeof setTimeout>;
@@ -325,13 +335,19 @@ export class StreamChat extends ChatApi {
     this.messageStore = new EntityStore<LocalMessage>({
       getEntityId: (message) => message.id,
     });
-    // Before the managers that claim channels in its store.
+    this.scheduledMessageStore = new EntityStore<LocalScheduledMessage>({
+      getEntityId: ({ id }) => id,
+    });
     this.channelManager = new ChannelManager({ client: this });
     this.threads = new ThreadManager({ client: this });
     this.polls = new PollManager({ client: this });
     this.connectionRecovery = new ConnectionRecoveryManager({ client: this });
     this.connectionRecovery.registerSubscriptions();
     this.reminders = new ReminderManager({ client: this });
+    this.messageMarks = new MessageMarkManager({ client: this });
+    this.scheduledMessagePaginators = new ScheduledMessagePaginatorsManager({
+      client: this,
+    });
     this.messageDeliveryReporter = new MessageDeliveryReporter({ client: this });
     this.messageComposerCache = new FixedSizeQueueCache<string, MessageComposer>(64);
     // a cached composer, such as a message edit's, keeps the channel it was built with
@@ -764,6 +780,9 @@ export class StreamChat extends ChatApi {
     }
     this.state = new ClientState({ client: this });
     this.threads.resetState();
+    this.messageMarks.clear();
+    this.scheduledMessagePaginators.resetPaginatorStates();
+    this.scheduledMessageStore.clear();
     // Channel mutes are per-user: stale ones would resolve `muted` filters against the previous
     // user.
     this.mutedChannels = [];
@@ -1374,17 +1393,15 @@ export class StreamChat extends ChatApi {
    */
   override async queryChannels(...args: Parameters<ChatApi['queryChannels']>) {
     const [request, requestOptions] = args;
-    const defaultOptions: ChannelOptions = {
-      state: true,
-      watch: true,
-      presence: false,
-    };
 
     const {
       predefined_filter,
       filter_values,
       sort_values,
       filter_conditions,
+      state = true,
+      watch = true,
+      presence = false,
       ...restOptions
     } = request ?? {};
 
@@ -1394,12 +1411,16 @@ export class StreamChat extends ChatApi {
           predefined_filter,
           filter_values,
           sort_values,
-          ...defaultOptions,
+          state,
+          watch,
+          presence,
           ...restOptions,
         }
       : {
           filter_conditions,
-          ...defaultOptions,
+          state,
+          watch,
+          presence,
           ...restOptions,
         };
 
@@ -1443,7 +1464,22 @@ export class StreamChat extends ChatApi {
       const idsAtRequest = channel.messagePaginator?.getHeadIntervalItemIdsAtRequest();
       if (idsAtRequest) headIntervalItemIdsAtRequestByCid.set(channel.cid, idsAtRequest);
     }
-    const queryChannelsResponse = await this.queryChannels(options, requestOptions);
+    const scheduledMessageIdsAtRequestByCid = new Map<string, ReadonlySet<string>>();
+    for (const channel of this.channelManager.values()) {
+      scheduledMessageIdsAtRequestByCid.set(
+        channel.cid,
+        channel.scheduledMessagesPaginator.getItemIds(),
+      );
+    }
+    // free when the app has no scheduled messages: the server omits the field
+    const includeScheduledMessages =
+      this.config.getConfig('channel')?.scheduledMessages?.enabled !== false;
+    const queryChannelsResponse = await this.queryChannels(
+      includeScheduledMessages
+        ? { include_scheduled_messages: true, ...options }
+        : options,
+      requestOptions,
+    );
     const channels = queryChannelsResponse.channels;
 
     this.dispatchEvent({
@@ -1459,12 +1495,17 @@ export class StreamChat extends ChatApi {
         isLatestMessagesSet: true,
       });
     }
+    this.offlineDb?.executeQuerySafely(
+      (db) => storeQueriedChannelsScheduledMessages(db, channels ?? []),
+      { method: 'storeQueriedChannelsScheduledMessages' },
+    );
 
     const hydratedChannels = this.hydrateChannels(
       channels,
       stateOptions,
       options,
       headIntervalItemIdsAtRequestByCid,
+      scheduledMessageIdsAtRequestByCid,
     );
 
     if (stateOptions.withResponse) {
@@ -1521,6 +1562,7 @@ export class StreamChat extends ChatApi {
     stateOptions: ChannelStateOptions = {},
     queryChannelsOptions?: ChannelOptions,
     headIntervalItemIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
+    scheduledMessageIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
   ) {
     const { offlineMode = false } = stateOptions;
     const channels: Channel[] = [];
@@ -1579,6 +1621,13 @@ export class StreamChat extends ChatApi {
       // An active channel takes the response's members, read state and pinned messages as well:
       // they are newer than the ones it holds.
       c._initializeState(channelState);
+
+      if (channelState.scheduled_messages) {
+        c.hydrateScheduledMessages(
+          channelState.scheduled_messages,
+          scheduledMessageIdsAtRequestByCid?.get(c.cid),
+        );
+      }
       // from the read state the response brought, as `channel.watch()` does
       if (placedFirstPage) c.messagePaginator.seedUnreadSnapshot();
       // Unless the newest page was placed, which brings the interval up to date, the head interval
@@ -1724,6 +1773,22 @@ export class StreamChat extends ChatApi {
     this.blockedUsers.partialNext({
       userIds: result.blocks.map(({ blocked_user_id }) => blocked_user_id),
     });
+    return result;
+  }
+
+  override async updatePushNotificationPreferences(
+    ...args: Parameters<ChatApi['updatePushNotificationPreferences']>
+  ) {
+    const result = await super.updatePushNotificationPreferences(...args);
+    const { user } = this;
+    if (!user) return result;
+
+    // The full stored preferences after the update, or null when the request only had
+    // channel-level items for this user.
+    const updated = result.user_preferences[user.id];
+    if (updated) {
+      this.user = { ...user, push_preferences: updated };
+    }
     return result;
   }
 
@@ -1945,7 +2010,7 @@ export class StreamChat extends ChatApi {
 
     // Memoized on the first call: later changes to the identifiers are not picked up.
     if (!this.cachedUserAgent) {
-      const version = process.env.PKG_VERSION;
+      const version = readInjectedVersion();
       const { name: sdkName, version: sdkVersion } = this.sdkIdentifier ?? {};
       const { name: appName, version: appVersion } = this.appIdentifier ?? {};
       const { os, model: deviceModel } = this.deviceIdentifier ?? {};
@@ -1962,7 +2027,7 @@ export class StreamChat extends ChatApi {
           app_version: appVersion,
           os,
           device_model: deviceModel,
-          client_bundle: process.env.CLIENT_BUNDLE,
+          client_bundle: readInjectedClientBundle(),
         })
           .filter(([, value]) => value && value.length > 0)
           .map(([key, value]) => `${key}=${value}`),

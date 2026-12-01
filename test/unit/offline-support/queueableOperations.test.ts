@@ -48,9 +48,14 @@ describe('QUEUEABLE_OPERATIONS', () => {
       'delete-draft',
       'delete-message',
       'delete-reaction',
+      'delete-scheduled-message',
+      'schedule-message',
       'send-message',
+      'send-message-mark',
       'send-reaction',
+      'send-scheduled-message-now',
       'update-message',
+      'update-scheduled-message',
     ];
 
     expect(Object.keys(QUEUEABLE_OPERATIONS).sort()).toEqual([...declared].sort());
@@ -65,16 +70,22 @@ describe('QUEUEABLE_OPERATIONS', () => {
       .map(([type]) => type)
       .sort();
 
-    expect(needingChannel).toEqual(['create-draft', 'delete-draft', 'send-message']);
+    expect(needingChannel).toEqual([
+      'create-draft',
+      'delete-draft',
+      'schedule-message',
+      'send-message',
+    ]);
   });
 
-  it('declares replay-only follow-up work for send-message alone', () => {
+  it('declares replay-only follow-up work for the sends alone', () => {
     // A first attempt has an optimistic layer above it that settles local state; a replay does not.
     const withOnReplay = Object.entries(QUEUEABLE_OPERATIONS)
       .filter(([, operation]) => operation.onReplay)
-      .map(([type]) => type);
+      .map(([type]) => type)
+      .sort();
 
-    expect(withOnReplay).toEqual(['send-message']);
+    expect(withOnReplay).toEqual(['schedule-message', 'send-message']);
   });
 });
 
@@ -356,6 +367,27 @@ describe('channel resolution', () => {
     });
 
     expect(sendReaction).toHaveBeenCalledWith({ id: 'm1', reaction: { type: 'love' } });
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('runs a mark on the client, which needs no channel', async () => {
+    const createMessageMark = vi.fn(async () => ({ created: true }));
+    const lookup = vi.fn();
+    const client = {
+      channelManager: { ensure: lookup },
+      createMessageMark,
+    } as unknown as StreamChat;
+
+    await runQueueableOperation({
+      client,
+      task: {
+        ...sendTask,
+        payload: [{ id: 'm1' }, { type: 'played' }],
+        type: 'send-message-mark',
+      } as unknown as PendingTask,
+    });
+
+    expect(createMessageMark).toHaveBeenCalledWith({ id: 'm1' }, { type: 'played' });
     expect(lookup).not.toHaveBeenCalled();
   });
 });

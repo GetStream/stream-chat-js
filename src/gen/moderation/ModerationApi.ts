@@ -9,6 +9,8 @@ import type {
   BulkDeleteActionConfigResponse,
   BulkUpsertActionConfigRequest,
   BulkUpsertActionConfigResponse,
+  CountReviewQueueRequest,
+  CountReviewQueueResponse,
   CreateQueueRequest,
   DeleteActionConfigResponse,
   DeleteModerationConfigResponse,
@@ -465,6 +467,21 @@ export class ModerationApi {
     return this.apiClient.sendRequest<QueryReviewQueueResponse>(
       'POST',
       '/api/v2/moderation/review_queue',
+      undefined,
+      undefined,
+      request ?? {},
+      'application/json',
+      requestOptions,
+    );
+  }
+
+  countReviewQueue(
+    request?: CountReviewQueueRequest,
+    requestOptions?: StreamRequestOptions,
+  ): Promise<StreamResponse<CountReviewQueueResponse>> {
+    return this.apiClient.sendRequest<CountReviewQueueResponse>(
+      'POST',
+      '/api/v2/moderation/review_queue/count',
       undefined,
       undefined,
       request ?? {},

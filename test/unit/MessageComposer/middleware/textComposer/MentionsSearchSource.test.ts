@@ -503,6 +503,193 @@ describe('MentionsSearchSource', () => {
     expect(getSuggestion(result.items, 'user', 'user1')?.name).toBe('John Doe');
   });
 
+  describe('queries without a letter or digit', () => {
+    // the API rejects them: "$autocomplete field is empty or contains invalid characters"
+    const loadTooManyMembers = () => {
+      const manyMembers: Record<string, ChannelMemberResponse> = {};
+      for (let i = 0; i < MAX_CHANNEL_MEMBER_COUNT_IN_CHANNEL_QUERY + 1; i++) {
+        manyMembers[`user${i}`] = { user: { id: `user${i}`, name: `User ${i}` } };
+      }
+      channel.state.members = manyMembers;
+    };
+
+    it.each(["'", ' :', '.-_'])(
+      'does not query members for %j when not all members are loaded',
+      async (searchQuery) => {
+        loadTooManyMembers();
+        const source = new MentionsSearchSource(channel);
+        source.config.textComposerText = `@${searchQuery}`;
+
+        const page = await source.getUserSuggestionsPage(searchQuery);
+
+        expect(channel.queryMembers).not.toHaveBeenCalled();
+        expect(page).toEqual({ items: [], nextOffset: undefined });
+      },
+    );
+
+    it('still queries members for a query with a letter', async () => {
+      loadTooManyMembers();
+      const source = new MentionsSearchSource(channel);
+      source.config.textComposerText = '@a';
+
+      await source.getUserSuggestionsPage('a');
+
+      expect(channel.queryMembers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({
+            filter_conditions: { name: { $autocomplete: 'a' } },
+          }),
+        }),
+        {},
+      );
+    });
+
+    it('still queries members with custom memberFilters, which do not use the text', async () => {
+      loadTooManyMembers();
+      const memberFilters = {
+        channel_role: { $eq: 'channel_moderator' },
+      } as MemberFilters;
+      const source = new MentionsSearchSource(channel, { memberFilters });
+      source.config.textComposerText = "@'";
+
+      await source.getUserSuggestionsPage("'");
+
+      expect(channel.queryMembers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ filter_conditions: memberFilters }),
+        }),
+        {},
+      );
+    });
+
+    it.each(['', "'", ' :'])(
+      'does not query app users for %j with mentionAllAppUsers',
+      async (searchQuery) => {
+        const source = new MentionsSearchSource(channel, { mentionAllAppUsers: true });
+        source.config.textComposerText = `@${searchQuery}`;
+
+        const page = await source.getUserSuggestionsPage(searchQuery);
+
+        expect(client.queryUsers).not.toHaveBeenCalled();
+        expect(page).toEqual({ items: [], nextOffset: undefined });
+      },
+    );
+
+    it('does not query app users when userFilters keep the text autocomplete', async () => {
+      const source = new MentionsSearchSource(channel, {
+        mentionAllAppUsers: true,
+        userFilters: { role: { $eq: 'admin' } } as UserFilters,
+      });
+      source.config.textComposerText = "@'";
+
+      await source.getUserSuggestionsPage("'");
+
+      expect(client.queryUsers).not.toHaveBeenCalled();
+    });
+
+    it('still queries app users when userFilters replace the text autocomplete', async () => {
+      const userFilters = {
+        $or: [{ role: { $eq: 'admin' } }, { role: { $eq: 'moderator' } }],
+      } as UserFilters;
+      const source = new MentionsSearchSource(channel, {
+        mentionAllAppUsers: true,
+        userFilters,
+      });
+      source.config.textComposerText = "@'";
+
+      await source.getUserSuggestionsPage("'");
+
+      expect(client.queryUsers).toHaveBeenCalledWith(
+        { payload: expect.objectContaining({ filter_conditions: userFilters }) },
+        {},
+      );
+    });
+
+    it('still queries app users for a query with a letter', async () => {
+      const source = new MentionsSearchSource(channel, { mentionAllAppUsers: true });
+      source.config.textComposerText = '@a';
+
+      await source.getUserSuggestionsPage('a');
+
+      expect(client.queryUsers).toHaveBeenCalledTimes(1);
+    });
+
+    it('still queries app users when a subclass builds a filter without the text', async () => {
+      const userFilters = { teams: { $contains: 'engineering' } } as UserFilters;
+      class TeamMentionsSearchSource extends MentionsSearchSource {
+        prepareQueryUsersParams = () => ({
+          filters: userFilters,
+          sort: [],
+          options: { limit: this.pageSize, offset: 0 },
+        });
+      }
+      const source = new TeamMentionsSearchSource(channel, { mentionAllAppUsers: true });
+      source.config.textComposerText = '@';
+
+      const page = await source.getUserSuggestionsPage('');
+
+      expect(client.queryUsers).toHaveBeenCalledWith(
+        { payload: expect.objectContaining({ filter_conditions: userFilters }) },
+        {},
+      );
+      expect(page.items.length).toBeGreaterThan(0);
+    });
+
+    it('still queries members when a subclass builds a filter without the text', async () => {
+      loadTooManyMembers();
+      const memberFilters = {
+        channel_role: { $eq: 'channel_moderator' },
+      } as MemberFilters;
+      class ModeratorMentionsSearchSource extends MentionsSearchSource {
+        prepareQueryMembersParams = () => ({
+          filters: memberFilters,
+          sort: [],
+          options: { limit: this.pageSize, offset: 0 },
+        });
+      }
+      const source = new ModeratorMentionsSearchSource(channel);
+      source.config.textComposerText = "@'";
+
+      await source.getUserSuggestionsPage("'");
+
+      expect(channel.queryMembers).toHaveBeenCalledWith(
+        expect.objectContaining({
+          payload: expect.objectContaining({ filter_conditions: memberFilters }),
+        }),
+        {},
+      );
+    });
+
+    it('does not query members when a subclass autocompletes another field', async () => {
+      loadTooManyMembers();
+      class IdMentionsSearchSource extends MentionsSearchSource {
+        prepareQueryMembersParams = (searchQuery: string) => ({
+          filters: { id: { $autocomplete: searchQuery } } as unknown as MemberFilters,
+          sort: [],
+          options: { limit: this.pageSize, offset: 0 },
+        });
+      }
+      const source = new IdMentionsSearchSource(channel);
+      source.config.textComposerText = "@'";
+
+      const page = await source.getUserSuggestionsPage("'");
+
+      expect(channel.queryMembers).not.toHaveBeenCalled();
+      expect(page).toEqual({ items: [], nextOffset: undefined });
+    });
+
+    it('still searches loaded members locally when all members are loaded', async () => {
+      mockMembers.user3 = { user: { id: 'user3', name: "Bob O'Neil" } };
+      const source = new MentionsSearchSource(channel);
+      source.config.textComposerText = "@o'";
+
+      const page = await source.getUserSuggestionsPage("o'");
+
+      expect(channel.queryMembers).not.toHaveBeenCalled();
+      expect(page.items.map((item) => item.id)).toContain('user3');
+    });
+  });
+
   it('should handle transliteration when provided', async () => {
     const transliterate = (text: string) => text.toLowerCase();
     const source = new MentionsSearchSource(channel, { transliterate });

@@ -64,6 +64,8 @@ export * from './pagination';
 export * from './poll';
 export * from './poll_manager';
 export * from './reminders';
+export * from './messageMarks';
+export * from './scheduledMessages';
 export * from './search';
 export * from './signing';
 export * from './languageNames';
@@ -132,3 +134,5 @@ export {
 } from './utils/concurrency';
 export * from './ChannelManager';
 export * from './EventHandlerPipeline';
+// Only `version`: its type is `typeof version`, and the parser and env reader stay internal.
+export { version } from './version';

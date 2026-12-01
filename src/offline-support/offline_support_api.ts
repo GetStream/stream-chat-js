@@ -34,6 +34,8 @@ import {
 import { nowNs } from '../utils/time';
 import { isMessageUpdateReplayable } from './util';
 import { QUEUEABLE_OPERATIONS, runQueueableOperation } from './queueableOperations';
+import { getScheduledMessageFromEvent } from '../scheduledMessages/eventHandlers';
+import { isListedScheduledMessage } from '../scheduledMessages/persistence';
 import type { QueueableOperation } from './queueableOperations';
 
 const logger = chatLoggerSystem.getLogger('offline-db');
@@ -74,6 +76,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
   /** Writes the reaction, the message carrying it and the associated users. */
   abstract insertReaction: OfflineDBApi['insertReaction'];
+
+  abstract insertMessageMark: OfflineDBApi['insertMessageMark'];
 
   /** Upserts the CIDs for a filter + sort query hash (cids table only). */
   abstract upsertCidsForQuery: OfflineDBApi['upsertCidsForQuery'];
@@ -148,6 +152,14 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   abstract getAppSettings: OfflineDBApi['getAppSettings'];
 
   abstract getReactions: OfflineDBApi['getReactions'];
+
+  abstract getMessageMarks: OfflineDBApi['getMessageMarks'];
+
+  abstract upsertScheduledMessages: OfflineDBApi['upsertScheduledMessages'];
+
+  abstract getScheduledMessages: OfflineDBApi['getScheduledMessages'];
+
+  abstract deleteScheduledMessages: OfflineDBApi['deleteScheduledMessages'];
 
   /** Runs the queries in one transaction. */
   abstract executeSqlBatch: OfflineDBApi['executeSqlBatch'];
@@ -745,6 +757,41 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   };
 
   /**
+   * Stores the mark, and the message's mark summaries as the message store holds them: the event
+   * carries only the mark, which `Channel` has applied to that copy by the time a live event reaches
+   * the DB. A message the store does not hold, or a thread reply, is skipped and gets its marks
+   * stored with its next query.
+   *
+   * @param payload.event - The WS event we are trying to process.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public handleMessageMarkAddedEvent = async ({
+    event,
+    execute = true,
+  }: {
+    event: EventPayload<'message.mark_added'>;
+    execute?: boolean;
+  }) => {
+    const message = this.client.messageStore.get(event.mark.message_id);
+
+    if (message && !message.parent_id) {
+      return await this.queriesWithChannelGuard(
+        { event, execute },
+        async (executeOverride) =>
+          await this.insertMessageMark({
+            execute: executeOverride,
+            mark: event.mark,
+            message,
+            user: event.user,
+          }),
+      );
+    }
+
+    return [];
+  };
+
+  /**
    * Sets `hidden` from the event type, as the event's channel does not carry it.
    *
    * @param payload.event - The WS event we are trying to process.
@@ -886,6 +933,31 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
    * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
    * @returns The prepared queries.
    */
+  /** Stores the event's scheduled message, or deletes it once it is sent or canceled. */
+  public handleScheduledMessageEvent = async ({
+    event,
+    execute = true,
+  }: {
+    event: Event;
+    execute?: boolean;
+  }) => {
+    const scheduledMessage =
+      'scheduled_message' in event
+        ? getScheduledMessageFromEvent({
+            scheduled_message: event.scheduled_message,
+            type: event.type,
+          })
+        : undefined;
+    if (!scheduledMessage) return [];
+
+    return isListedScheduledMessage(scheduledMessage)
+      ? await this.upsertScheduledMessages({
+          execute,
+          scheduledMessages: [scheduledMessage],
+        })
+      : await this.deleteScheduledMessages({ execute, ids: [scheduledMessage.id] });
+  };
+
   handleDraftEvent = async ({
     event,
     execute = true,
@@ -952,6 +1024,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
       return this.handleMessageUpdatedEvent({ event, execute });
     }
 
+    if (type === 'message.mark_added') {
+      return await this.handleMessageMarkAddedEvent({ event, execute });
+    }
+
     if (type === 'message.read' || type === 'notification.mark_read') {
       // The DB stores channel reads only, so thread read events are skipped.
       if (event.thread) return [];
@@ -983,6 +1059,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
     if (type === 'channel.hidden' || type === 'channel.visible') {
       return await this.handleChannelVisibilityEvent({ event, execute });
+    }
+
+    if (type.startsWith('scheduled_message.')) {
+      return await this.handleScheduledMessageEvent({ event, execute });
     }
 
     if (type === 'draft.updated' || type === 'draft.deleted') {
@@ -1094,10 +1174,125 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     });
   };
 
+  /** Whether a mark of the same type is already queued for the message. */
+  private isMessageMarkQueued = async (
+    task: Extract<PendingTask, { type: 'send-message-mark' }>,
+  ) => {
+    const [{ id }, { type }] = task.payload;
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+
+    return pendingTasks.some(
+      (pending) =>
+        pending.type === 'send-message-mark' && pending.payload[1]?.type === type,
+    );
+  };
+
+  /**
+   * Folds a change to a message whose schedule is still queued into that schedule, so the replay
+   * creates it once with the change applied. Resolves `false` when no schedule is queued for it.
+   * Send now moves the schedule to now, since the server sends one whose `scheduled_at` has
+   * passed at once (see `SendMessageRequest.scheduled_at`).
+   *
+   * Only a message still `pending` is folded into. A queued request may also have reached the
+   * server (`queueOrRun` runs it after queueing it), and a replayed schedule of a message the
+   * server has returns it as stored, which would drop a change folded into it.
+   */
+  private foldIntoQueuedSchedule = async (
+    task: Extract<
+      PendingTask,
+      { type: 'update-scheduled-message' | 'send-scheduled-message-now' }
+    >,
+  ) => {
+    const [{ id }] = task.payload;
+    if (!this.client.scheduledMessageStore.get(id)?.localMetadata?.pending) return false;
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    const scheduleTask = pendingTasks.find(
+      (pending): pending is Extract<PendingTask, { type: 'schedule-message' }> =>
+        pending.type === 'schedule-message',
+    );
+    if (scheduleTask?.id === undefined) return false;
+
+    const [scheduleRequest, ...scheduleRequestOptions] = scheduleTask.payload;
+    const edit = task.type === 'update-scheduled-message' ? task.payload[1] : undefined;
+    // An edit's message replaces the stored one whole, as the server applies it, so a field the
+    // edit leaves out (a removed quote) is gone. Only the ID is the schedule's.
+    const change =
+      task.type === 'send-scheduled-message-now'
+        ? { scheduled_at: new Date() }
+        : {
+            ...(edit?.scheduled_at ? { scheduled_at: edit.scheduled_at } : {}),
+            ...(edit?.message
+              ? { message: { ...edit.message, id: scheduleRequest.message.id } }
+              : {}),
+          };
+
+    await this.updatePendingTask({
+      id: scheduleTask.id,
+      task: {
+        ...scheduleTask,
+        payload: [{ ...scheduleRequest, ...change }, ...scheduleRequestOptions],
+      },
+    });
+    return true;
+  };
+
+  /** Folds a scheduled message edit into the edit already queued for it. */
+  private foldIntoQueuedScheduledMessageUpdate = async (
+    task: Extract<PendingTask, { type: 'update-scheduled-message' }>,
+  ) => {
+    const [{ id }, request = {}] = task.payload;
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    const updateTask = pendingTasks.find(
+      (pending): pending is Extract<PendingTask, { type: 'update-scheduled-message' }> =>
+        pending.type === 'update-scheduled-message',
+    );
+    if (updateTask?.id === undefined) return false;
+
+    const [pathParams, queuedRequest, ...requestOptions] = updateTask.payload;
+    await this.updatePendingTask({
+      id: updateTask.id,
+      task: {
+        ...updateTask,
+        payload: [
+          pathParams,
+          {
+            ...queuedRequest,
+            ...request,
+            // The later edit's message replaces the queued one whole, as the server applies it.
+            message: request.message ?? queuedRequest?.message,
+            scheduled_at: request.scheduled_at ?? queuedRequest?.scheduled_at,
+          },
+          ...requestOptions,
+        ],
+      },
+    });
+    return true;
+  };
+
+  /**
+   * A cancel makes everything queued for that scheduled message moot. A schedule the server never
+   * received is then never created, and the cancel queued in its place replays into a harmless 404.
+   */
+  private dropQueuedScheduledMessageTasks = async (id: string) => {
+    const pendingTasks = await this.getPendingTasks({ messageId: id });
+    for (const pending of pendingTasks) {
+      if (
+        pending.id !== undefined &&
+        (pending.type === 'schedule-message' ||
+          pending.type === 'update-scheduled-message' ||
+          pending.type === 'send-scheduled-message-now')
+      ) {
+        await this.deletePendingTask({ id: pending.id });
+      }
+    }
+  };
+
   /**
    * Stores the task. An edit of a never-sent message is folded into its queued send instead. With no
    * queued send, an edit `isMessageUpdateReplayable` refuses (attachments still on local URLs) is
-   * dropped.
+   * dropped. A mark already queued for the message is not queued again. An edit or send now of a
+   * scheduled message whose schedule is queued is folded into that schedule, a second edit into the
+   * queued edit, and a cancel drops everything queued for that scheduled message before it.
    *
    * @param payload.task - The pending task to store.
    */
@@ -1105,6 +1300,29 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     if (task.type === 'update-message') {
       await this.handleUpdateMessagePendingTask(task);
       return;
+    }
+
+    if (task.type === 'send-message-mark' && (await this.isMessageMarkQueued(task))) {
+      return;
+    }
+
+    if (
+      (task.type === 'update-scheduled-message' ||
+        task.type === 'send-scheduled-message-now') &&
+      (await this.foldIntoQueuedSchedule(task))
+    ) {
+      return;
+    }
+
+    if (
+      task.type === 'update-scheduled-message' &&
+      (await this.foldIntoQueuedScheduledMessageUpdate(task))
+    ) {
+      return;
+    }
+
+    if (task.type === 'delete-scheduled-message') {
+      await this.dropQueuedScheduledMessageTasks(task.payload[0].id);
     }
 
     await this.addPendingTask(task);

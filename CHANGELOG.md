@@ -1,3 +1,48 @@
+## [10.3.1](https://github.com/GetStream/stream-chat-js/compare/v10.3.0...v10.3.1) (2026-11-25)
+
+### Bug Fixes
+
+* **MessageComposer:** send a bounced message again after it is edited ([#2041](https://github.com/GetStream/stream-chat-js/issues/2041)) ([cd1284c](https://github.com/GetStream/stream-chat-js/commit/cd1284c0da85047922f6f3ce393d5fc0f897cdd5)), closes [#1990](https://github.com/GetStream/stream-chat-js/issues/1990)
+
+## [10.3.0](https://github.com/GetStream/stream-chat-js/compare/v10.2.0...v10.3.0) (2026-11-25)
+
+### Features
+
+* add voice transcription fields ([#2030](https://github.com/GetStream/stream-chat-js/issues/2030)) ([26e31b6](https://github.com/GetStream/stream-chat-js/commit/26e31b620f1b83e42e4a7f7e549c933cf5b2c257)), closes [GetStream/chat#19234](https://github.com/GetStream/chat/issues/19234)
+* message marks ([#2039](https://github.com/GetStream/stream-chat-js/issues/2039)) ([a33d87a](https://github.com/GetStream/stream-chat-js/commit/a33d87a26c7e2a1676808760e1dfa06fbca1d25e))
+* scheduled messages for v10 (CHA-5934) ([#1990](https://github.com/GetStream/stream-chat-js/issues/1990)) ([06624fb](https://github.com/GetStream/stream-chat-js/commit/06624fb0ac0fe84ae5a2699d0e1618135865ee25)), closes [#1951](https://github.com/GetStream/stream-chat-js/issues/1951) [#1915](https://github.com/GetStream/stream-chat-js/issues/1915) [#1956](https://github.com/GetStream/stream-chat-js/issues/1956) [#2035](https://github.com/GetStream/stream-chat-js/issues/2035)
+
+## [10.2.0](https://github.com/GetStream/stream-chat-js/compare/v10.1.1...v10.2.0) (2026-11-19)
+
+### Bug Fixes
+
+* **MessagePaginator:** drop a pending focus signal when another call takes over the shown interval ([#2033](https://github.com/GetStream/stream-chat-js/issues/2033)) ([a916255](https://github.com/GetStream/stream-chat-js/commit/a916255c2101147c0ec8f17d5aa7046c50e14942))
+
+### Features
+
+* **pagination:** expose the direction of the running query as loadingDirection ([#2034](https://github.com/GetStream/stream-chat-js/issues/2034)) ([4054392](https://github.com/GetStream/stream-chat-js/commit/4054392d2b283c5fd39e35f7b829187e7b91f9a4))
+
+## [10.1.1](https://github.com/GetStream/stream-chat-js/compare/v10.1.0...v10.1.1) (2026-11-19)
+
+### Bug Fixes
+
+* **LiveLocationManager:** keep tracking shares when loading the active live locations fails ([#2017](https://github.com/GetStream/stream-chat-js/issues/2017)) ([e92517a](https://github.com/GetStream/stream-chat-js/commit/e92517a1a778de3c162114063818e0d4423891c0))
+* **pagination:** settle empty first pages and reset channel lists on query change ([#2027](https://github.com/GetStream/stream-chat-js/issues/2027)) ([f3f41b3](https://github.com/GetStream/stream-chat-js/commit/f3f41b372431b326753d7ec5510d5684e0abf760))
+
+## [10.1.0](https://github.com/GetStream/stream-chat-js/compare/v10.0.2...v10.1.0) (2026-11-17)
+
+### Features
+
+* expose the channel's active member count in v10 (REACT-1376) ([#2001](https://github.com/GetStream/stream-chat-js/issues/2001)) ([99fea1c](https://github.com/GetStream/stream-chat-js/commit/99fea1c23cb4f490f38df457aa3f6e0527a4318f)), closes [#2002](https://github.com/GetStream/stream-chat-js/issues/2002) [GetStream/stream-chat-react#3413](https://github.com/GetStream/stream-chat-react/issues/3413)
+* support quiet hours for push notifications in v10 (REACT-1375) ([#1999](https://github.com/GetStream/stream-chat-js/issues/1999)) ([0f5f5c1](https://github.com/GetStream/stream-chat-js/commit/0f5f5c134eca1c5a4c7d4edf2d38b81345e1ab62)), closes [#2000](https://github.com/GetStream/stream-chat-js/issues/2000)
+
+## [10.0.2](https://github.com/GetStream/stream-chat-js/compare/v10.0.1...v10.0.2) (2026-11-11)
+
+### Bug Fixes
+
+* export parsed SDK version for feature detection ([#2012](https://github.com/GetStream/stream-chat-js/issues/2012)) ([e9a9d98](https://github.com/GetStream/stream-chat-js/commit/e9a9d9824ca3e8ef930c020192e7319b8117a591))
+* use v2 endpoint for unbanUser ([#2008](https://github.com/GetStream/stream-chat-js/issues/2008)) ([11edde3](https://github.com/GetStream/stream-chat-js/commit/11edde37da3cd25df1c74bd8b954d3d583efee62))
+
 ## [10.0.1](https://github.com/GetStream/stream-chat-js/compare/v10.0.0...v10.0.1) (2026-11-09)
 
 ### Bug Fixes

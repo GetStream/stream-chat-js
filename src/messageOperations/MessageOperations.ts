@@ -4,17 +4,39 @@ import type {
   MessageResponse,
   ReactionRequest,
   SendReactionRequest,
+  StreamResponse,
   UpdateMessageOptions,
+  UserResponse,
 } from '../types';
 import { applyReactionLocally } from './applyReactionLocally';
 import { FailedSendCache } from './FailedSendCache';
 import { deepFreezeConfig } from '../configuration/utils/deepFreezeConfig';
 import type { StateStore } from '@stream-io/state-store';
 import { ConfigController } from '../configuration/ConfigController';
-import { formatMessage, localMessageToNewMessagePayload } from '../utils';
+import {
+  formatMessage,
+  generateUUIDv4,
+  localMessageToNewMessagePayload,
+  sanitizeOutgoingAttachments,
+} from '../utils';
 import { dateToNs } from '../utils/time';
 import { MessageOperationStatePolicy } from './MessageOperationStatePolicy';
+import { toRescheduledMessagePayload } from '../scheduledMessages/composition';
+import { SCHEDULED_MESSAGE_STATUS } from '../scheduledMessages/constants';
+import { persistScheduledMessage } from '../scheduledMessages/persistence';
+import { chatLoggerSystem } from '../logger';
+import {
+  getScheduledOperationMessage,
+  ScheduledMessageStatePolicy,
+} from '../scheduledMessages/ScheduledMessageStatePolicy';
+import type {
+  ScheduledMessageOperationKind,
+  ScheduledMessageOperationParams,
+  ScheduledMessageOptimisticOutcome,
+} from '../scheduledMessages/ScheduledMessageStatePolicy';
+import type { EntityStoreSubscriber } from '../entityStore/EntityStore';
 import type { QueueableType } from '../offline-support';
+import type { ScheduledMessageResponse, SendMessageResponse } from '../gen/models';
 import type {
   DefaultOperationRequest,
   MessageOperationsContext,
@@ -22,6 +44,16 @@ import type {
   OperationParams,
   OperationRequestFn,
 } from './types';
+import type {
+  DefaultScheduledMessageRequest,
+  LocalScheduledMessage,
+  ScheduledMessageRequestFn,
+  ScheduledMessageRequestHandlers,
+  ScheduleMessageParams,
+  UpdateScheduledMessageParams,
+} from '../scheduledMessages/types';
+
+const logger = chatLoggerSystem.getLogger('channel');
 
 export type MessageOperationsConfig = {
   /** Most failed sends kept for retry; the oldest is evicted past this (defaults to 100). */
@@ -65,6 +97,7 @@ const isFailedEdit = (localMessage: LocalMessage) =>
 export class MessageOperations {
   private ctx: MessageOperationsContext;
   private policy: MessageOperationStatePolicy;
+  private scheduledPolicy: ScheduledMessageStatePolicy;
   private readonly failedSendCache = new FailedSendCache(() => this.config);
   private readonly normalizeOutgoingMessage: NonNullable<
     MessageOperationsContext['normalizeOutgoingMessage']
@@ -84,6 +117,22 @@ export class MessageOperations {
       persist: ctx.persist,
       purge: ctx.purge,
       remove: ctx.remove,
+    });
+    this.scheduledPolicy = new ScheduledMessageStatePolicy({
+      ingest: (scheduledMessage) => this.ingestScheduledMessage(scheduledMessage),
+      update: (scheduledMessage) => this.updateListedScheduledMessage(scheduledMessage),
+      get: (id) => ctx.channel.getClient().scheduledMessageStore.get(id),
+      remove: (id) => ctx.channel.getClient().scheduledMessageStore.remove(id),
+      persist: (scheduledMessage) =>
+        ctx.channel
+          .getClient()
+          .offlineDb?.executeQuerySafely(
+            (db) => persistScheduledMessage(db, scheduledMessage),
+            { method: 'scheduledMessage:persist' },
+          ),
+      isQueued: ctx.isQueued,
+      getCid: () => ctx.channel.cid,
+      getUser: () => ctx.channel.getClient().user as UserResponse | undefined,
     });
     this.normalizeOutgoingMessage = ctx.normalizeOutgoingMessage ?? ((m) => m);
     this.sequenceRequests = ctx.sequenceRequests ?? ((_kind, request) => request());
@@ -328,6 +377,209 @@ export class MessageOperations {
         async (p) => await this.ctx.defaults.delete(p.localMessage.id, p.options),
       ),
     );
+  }
+
+  ingestScheduledMessage(scheduledMessage: LocalScheduledMessage) {
+    const { channel } = this.ctx;
+    const client = channel.getClient();
+    channel.scheduledMessagesPaginator.ingestItem(scheduledMessage);
+    client.scheduledMessagePaginators.ingest(scheduledMessage);
+    client.scheduledMessageStore.flushSubscribers(scheduledMessage.id);
+  }
+
+  updateListedScheduledMessage(scheduledMessage: ScheduledMessageResponse) {
+    const { channel } = this.ctx;
+    channel.scheduledMessagesPaginator.updateItem(scheduledMessage);
+    channel.getClient().scheduledMessagePaginators.update(scheduledMessage);
+  }
+
+  private get scheduledRequestHandlers(): ScheduledMessageRequestHandlers {
+    return this.ctx.channel.configState.getLatestValue().requestHandlers ?? {};
+  }
+
+  private resolveScheduledRequest<TParams, TResponse>(
+    handler: ScheduledMessageRequestFn<TParams, TResponse> | undefined,
+    defaultRequest: DefaultScheduledMessageRequest<TParams, TResponse>,
+    params: TParams,
+  ) {
+    return handler ? handler(params, defaultRequest) : defaultRequest(params);
+  }
+
+  /** Runs a scheduled message operation as {@link run} runs a message operation. */
+  private async runScheduled<
+    K extends ScheduledMessageOperationKind,
+    R extends { scheduled_message?: ScheduledMessageResponse },
+  >(
+    kind: K,
+    params: ScheduledMessageOperationParams[K],
+    doRequest: (message: MessageRequest | undefined) => Promise<R>,
+  ): Promise<R> {
+    const { id, localMessage, message } = getScheduledOperationMessage(kind, params);
+    const store = this.ctx.channel.getClient().scheduledMessageStore;
+    // Keeps the store entry until the request settles. A canceled copy is in no list, so the store
+    // would otherwise drop it before a failed cancel can restore the row.
+    const holder: EntityStoreSubscriber = {
+      name: 'scheduled-message-operation',
+      onEntitiesChanged: () => undefined,
+    };
+    if (id) store.link(id, holder);
+
+    let optimistic: ScheduledMessageOptimisticOutcome = {};
+
+    // Only a schedule waits behind earlier sends, as in `keepSendOrderWhilePendingUploadsAllowed`.
+    const sendRequest = async () => {
+      if (!localMessage || !message) return await doRequest(message);
+
+      const settled = await this.withSettledUploads<'schedule'>({
+        localMessage,
+        message,
+      });
+      if (settled.failureReason) throw settled.failureReason;
+
+      // Settling released the local previews, so the URLs replace them now, as in `run`. The
+      // rollback check then compares against this copy.
+      const settledAttachments = settled.params.localMessage.attachments;
+      const held =
+        id && settledAttachments !== localMessage.attachments ? store.get(id) : undefined;
+      if (held) {
+        const withUrls: LocalScheduledMessage = {
+          ...held,
+          message: { ...held.message, attachments: settledAttachments },
+        };
+        this.ingestScheduledMessage(withUrls);
+        if (held === optimistic.applied)
+          optimistic = { ...optimistic, applied: withUrls };
+      }
+
+      return await doRequest(settled.params.message ?? message);
+    };
+
+    try {
+      optimistic = this.scheduledPolicy.optimistic(kind, params);
+      const response =
+        kind === 'schedule'
+          ? await this.sequenceRequests('schedule', sendRequest)
+          : await sendRequest();
+      this.scheduledPolicy.success({
+        kind,
+        optimistic,
+        scheduledMessageFromResponse: response.scheduled_message,
+      });
+      return response;
+    } catch (error) {
+      await this.scheduledPolicy.failure({
+        error,
+        kind,
+        optimistic,
+        scheduledMessageId: id,
+      });
+      throw error;
+    } finally {
+      if (id) store.unlink(id, holder);
+    }
+  }
+
+  async scheduleMessage(
+    params: ScheduleMessageParams,
+  ): Promise<StreamResponse<SendMessageResponse>> {
+    const { message, options } = params;
+
+    return await this.runScheduled('schedule', params, (outgoingMessage) =>
+      this.resolveScheduledRequest(
+        this.scheduledRequestHandlers.scheduleMessageRequest,
+        (request) => this.ctx.defaults.scheduleMessage(request),
+        { ...options, message: sanitizeOutgoingAttachments(outgoingMessage ?? message) },
+      ),
+    );
+  }
+
+  async updateScheduledMessage(
+    id: string,
+    params: UpdateScheduledMessageParams,
+  ): Promise<ScheduledMessageResponse> {
+    const { request } = params;
+
+    const { scheduled_message: scheduledMessage } = await this.runScheduled(
+      'update',
+      { ...params, id },
+      (outgoingMessage) =>
+        this.resolveScheduledRequest(
+          this.scheduledRequestHandlers.updateScheduledMessageRequest,
+          ({ id, request }) => this.ctx.defaults.updateScheduledMessage({ id }, request),
+          {
+            id,
+            request: outgoingMessage
+              ? { ...request, message: sanitizeOutgoingAttachments(outgoingMessage) }
+              : request,
+          },
+        ),
+    );
+
+    return scheduledMessage;
+  }
+
+  async deleteScheduledMessage(id: string): Promise<ScheduledMessageResponse> {
+    const { scheduled_message: scheduledMessage } = await this.runScheduled(
+      'cancel',
+      { id },
+      () =>
+        this.resolveScheduledRequest(
+          this.scheduledRequestHandlers.deleteScheduledMessageRequest,
+          ({ id }) => this.ctx.defaults.deleteScheduledMessage({ id }),
+          { id },
+        ),
+    );
+
+    return scheduledMessage;
+  }
+
+  /**
+   * Moves a scheduled message to another time. A failed one can't be updated, so it is scheduled
+   * again as a new message with the same content, and the failed one is deleted once that worked.
+   * Resolves with the message now scheduled, or nothing when the time had passed and it was sent.
+   */
+  async rescheduleScheduledMessage(
+    scheduledMessage: ScheduledMessageResponse,
+    scheduledAt: Date,
+  ): Promise<ScheduledMessageResponse | undefined> {
+    if (scheduledMessage.status !== SCHEDULED_MESSAGE_STATUS.Failed) {
+      return await this.updateScheduledMessage(scheduledMessage.id, {
+        request: { scheduled_at: scheduledAt },
+      });
+    }
+
+    const { scheduled_message: rescheduled } = await this.scheduleMessage({
+      // The stored content has no ID. A generated one lets the new message be listed at once.
+      message: {
+        ...toRescheduledMessagePayload(scheduledMessage, scheduledAt),
+        id: generateUUIDv4(),
+      },
+      options: { scheduled_at: scheduledAt },
+    });
+
+    // The new message is in either way; a failed delete only leaves the old one listed as failed.
+    await this.deleteScheduledMessage(scheduledMessage.id).catch((error) =>
+      logger
+        .withExtraTags('rescheduleScheduledMessage', this.ctx.channel.cid)
+        .error('Deleting the failed scheduled message failed.', { error }),
+    );
+
+    return rescheduled;
+  }
+
+  async sendScheduledMessageNow(id: string): Promise<ScheduledMessageResponse> {
+    const { scheduled_message: scheduledMessage } = await this.runScheduled(
+      'sendNow',
+      { id },
+      () =>
+        this.resolveScheduledRequest(
+          this.scheduledRequestHandlers.sendScheduledMessageNowRequest,
+          ({ id }) => this.ctx.defaults.sendScheduledMessageNow({ id }),
+          { id },
+        ),
+    );
+
+    return scheduledMessage;
   }
 
   /**
