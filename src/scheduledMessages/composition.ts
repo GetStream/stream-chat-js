@@ -136,7 +136,7 @@ export const toRescheduledMessagePayload = (
   return {
     ...content,
     ...(pinExpires === undefined ? {} : { pin_expires: nsToDate(pinExpires) }),
-    ...(location && hasCoordinates
+    ...(hasCoordinates
       ? {
           shared_location: {
             created_by_device_id: location.created_by_device_id,
