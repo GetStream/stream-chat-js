@@ -1204,7 +1204,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     >,
   ) => {
     const [{ id }] = task.payload;
-    if (!this.client.scheduledMessageStore.get(id)?.pending) return false;
+    if (!this.client.scheduledMessageStore.get(id)?.localMetadata?.pending) return false;
     const pendingTasks = await this.getPendingTasks({ messageId: id });
     const scheduleTask = pendingTasks.find(
       (pending): pending is Extract<PendingTask, { type: 'schedule-message' }> =>

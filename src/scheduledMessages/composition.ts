@@ -9,7 +9,7 @@ import type {
 } from '../gen/models';
 import type { DraftMessage, LocalMessage, UserResponse } from '../types';
 import { SCHEDULED_MESSAGE_STATUS } from './constants';
-import type { LocalScheduledMessage } from './types';
+import type { LocalScheduledMessage, LocalScheduledMessageMetadata } from './types';
 
 const SCHEDULED_MESSAGE_SERVER_FIELDS = ['id', 'mml'];
 
@@ -240,7 +240,7 @@ export const toLocalScheduledMessage = ({
         ? { quoted_message: localMessage.quoted_message }
         : {}),
     },
-    pending: true,
+    localMetadata: { pending: true },
     scheduled_at: dateToNs(scheduledAt),
     status: SCHEDULED_MESSAGE_STATUS.Scheduled,
     // the server's clock orders copies, so any copy from the server replaces this one
@@ -297,3 +297,12 @@ export const toScheduledMessagePreview = (
     user,
   });
 };
+
+/** A copy of the scheduled message with `metadata` merged into its local metadata. */
+export const withLocalMetadata = (
+  scheduledMessage: LocalScheduledMessage,
+  metadata: LocalScheduledMessageMetadata,
+): LocalScheduledMessage => ({
+  ...scheduledMessage,
+  localMetadata: { ...scheduledMessage.localMetadata, ...metadata },
+});

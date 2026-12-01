@@ -66,7 +66,7 @@ const channelOf = (client: StreamChat, task: PendingTask, channel?: Channel): Ch
 const withdrawPendingSchedule = (client: StreamChat, id: string | undefined) => {
   if (!id) return;
   const held = client.scheduledMessageStore.get(id);
-  if (held && !held.pending) return;
+  if (held && !held.localMetadata?.pending) return;
 
   client.scheduledMessageStore.remove(id);
   // Not through `executeQuerySafely`, which skips writes until the DB reports `initialized`: a

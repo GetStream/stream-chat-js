@@ -843,7 +843,10 @@ describe('MessageComposer scheduled messages', () => {
       expect(composer.textComposer.text).toBe('');
       expect(composer.id).not.toBe(messageId);
       expect(channel.scheduledMessagesPaginator.items).toEqual([
-        expect.objectContaining({ id: messageId, pending: true }),
+        expect.objectContaining({
+          id: messageId,
+          localMetadata: expect.objectContaining({ pending: true }),
+        }),
       ]);
       expect(addError).toHaveBeenCalledTimes(1);
     });

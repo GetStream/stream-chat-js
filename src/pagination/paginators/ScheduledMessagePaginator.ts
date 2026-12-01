@@ -13,6 +13,7 @@ import type {
 } from '../../gen/models';
 import type { LocalScheduledMessage } from '../../scheduledMessages/types';
 import { SCHEDULED_MESSAGE_ACTIVE_STATUSES } from '../../scheduledMessages/constants';
+import { withLocalMetadata } from '../../scheduledMessages/composition';
 import {
   getQueuedScheduledMessageIds,
   replaceStoredScheduledMessages,
@@ -212,7 +213,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
 
   /** Whether a query response without this item means the server no longer has it. */
   private isServerConfirmedItem(id: string) {
-    return !this.getItem(id)?.pending;
+    return !this.getItem(id)?.localMetadata?.pending;
   }
 
   /** The IDs the list holds. */
@@ -362,11 +363,10 @@ export class ScheduledMessagePaginator extends BasePaginator<
       }
       return stored.map((scheduledMessage) =>
         queued.has(scheduledMessage.id)
-          ? {
-              ...scheduledMessage,
-              requestState: 'queued' as const,
+          ? withLocalMetadata(scheduledMessage, {
+              requestState: 'queued',
               ...(unsent.has(scheduledMessage.id) ? { pending: true } : {}),
-            }
+            })
           : scheduledMessage,
       );
     } catch (error) {

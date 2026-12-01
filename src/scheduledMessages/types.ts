@@ -25,11 +25,16 @@ import type { ScheduledMessagePaginatorsManager } from './ScheduledMessagePagina
 
 /** A scheduled message as the client holds it, either the server's copy or a pending one. */
 export type LocalScheduledMessage = ScheduledMessageResponse & {
+  /** What only the client knows about its copy. A copy from the server has none. */
+  localMetadata?: LocalScheduledMessageMetadata;
+};
+
+export type LocalScheduledMessageMetadata = {
   /** Set only on the client's copy of a message the server does not have yet. */
   pending?: boolean;
   /**
    * The client's own request changing the message: `inFlight` while it runs, `queued` while it
-   * waits in the offline queue. A copy from the server has none.
+   * waits in the offline queue.
    */
   requestState?: ScheduledMessageRequestState;
 };

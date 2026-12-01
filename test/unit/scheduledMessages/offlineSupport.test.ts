@@ -141,8 +141,7 @@ describe('scheduled messages with offline support', () => {
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([
         expect.objectContaining({
           id: 'sm-1',
-          pending: true,
-          requestState: 'queued',
+          localMetadata: { pending: true, requestState: 'queued' },
           status: 'scheduled',
         }),
       ]);
@@ -153,8 +152,7 @@ describe('scheduled messages with offline support', () => {
           message: expect.objectContaining({ text: 'later' }),
         }),
       ]);
-      expect(stored[0]).not.toHaveProperty('pending');
-      expect(stored[0]).not.toHaveProperty('requestState');
+      expect(stored[0]).not.toHaveProperty('localMetadata');
     });
 
     it('folds an edit of a queued schedule into it', async () => {
@@ -181,7 +179,7 @@ describe('scheduled messages with offline support', () => {
         expect.objectContaining({
           id: 'sm-1',
           message: expect.objectContaining({ text: 'edited' }),
-          pending: true,
+          localMetadata: expect.objectContaining({ pending: true }),
           scheduled_at: msToNs(later.getTime()),
         }),
       ]);
@@ -241,7 +239,11 @@ describe('scheduled messages with offline support', () => {
         }),
       );
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([
-        expect.objectContaining({ id: 'sm-1', pending: true, status: 'sending' }),
+        expect.objectContaining({
+          id: 'sm-1',
+          localMetadata: expect.objectContaining({ pending: true }),
+          status: 'sending',
+        }),
       ]);
     });
 
@@ -389,7 +391,7 @@ describe('scheduled messages with offline support', () => {
       expect(listed(channel.scheduledMessagesPaginator)).toEqual([
         expect.objectContaining({
           id: 'sm-4',
-          requestState: 'queued',
+          localMetadata: expect.objectContaining({ requestState: 'queued' }),
           status: 'sending',
         }),
       ]);
@@ -419,7 +421,8 @@ describe('scheduled messages with offline support', () => {
       await flush();
 
       expect(
-        listed(channel.scheduledMessagesPaginator)[0]?.requestState ?? 'removed',
+        listed(channel.scheduledMessagesPaginator)[0]?.localMetadata?.requestState ??
+          'removed',
       ).toBe(method === 'deleteScheduledMessage' ? 'removed' : 'inFlight');
       expect(db.upsertScheduledMessages).not.toHaveBeenCalled();
       expect(db.deleteScheduledMessages).not.toHaveBeenCalled();
@@ -539,7 +542,10 @@ describe('scheduled messages with offline support', () => {
   describe('replayed from the queue', () => {
     const queuedSchedule = (context: ReturnType<typeof setup>) => {
       const { channel, client } = context;
-      const pending = { ...generateScheduledMessage({ id: 'sm-r' }), pending: true };
+      const pending = {
+        ...generateScheduledMessage({ id: 'sm-r' }),
+        localMetadata: { pending: true },
+      };
       channel.scheduledMessagesPaginator.hydrate([pending]);
       const task: PendingTask = {
         channelId,
@@ -933,8 +939,8 @@ describe('scheduled messages with offline support', () => {
       await flush();
 
       expect(listed(paginator)).toEqual([
-        { ...unsent, pending: true, requestState: 'queued' },
-        { ...edited, requestState: 'queued' },
+        { ...unsent, localMetadata: { pending: true, requestState: 'queued' } },
+        { ...edited, localMetadata: { requestState: 'queued' } },
         stored,
       ]);
 

@@ -14,8 +14,7 @@ const SCHEDULED_MESSAGE_TASK_TYPES: readonly QueueableType[] = [
 
 /** The stored form of a scheduled message, without the fields describing this session's request. */
 export const toStoredScheduledMessage = ({
-  pending: _pending,
-  requestState: _requestState,
+  localMetadata: _localMetadata,
   ...scheduledMessage
 }: LocalScheduledMessage): ScheduledMessageResponse => scheduledMessage;
 

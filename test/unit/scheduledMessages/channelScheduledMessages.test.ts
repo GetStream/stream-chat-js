@@ -1220,7 +1220,10 @@ describe("a channel's scheduled messages", () => {
 
         expect(sendSpy).toHaveBeenCalledOnce();
         expect(listed(channel)).toEqual([
-          expect.objectContaining({ id: sm.id, pending: true }),
+          expect.objectContaining({
+            id: sm.id,
+            localMetadata: expect.objectContaining({ pending: true }),
+          }),
         ]);
 
         releaseSend();
@@ -1644,8 +1647,7 @@ describe('optimistic scheduled message operations', () => {
     created_at: expect.any(Number),
     id,
     message: { custom: {}, text: '', ...message },
-    pending: true,
-    requestState: 'inFlight',
+    localMetadata: { pending: true, requestState: 'inFlight' },
     scheduled_at: msToNs(scheduledAt.getTime()),
     status: 'scheduled',
     updated_at: expect.any(Number),
@@ -1863,7 +1865,7 @@ describe('optimistic scheduled message operations', () => {
       expect(listed(channel)[0]).toEqual(
         expect.objectContaining({
           message: expect.objectContaining({ attachments: [uploadedAttachment] }),
-          pending: true,
+          localMetadata: expect.objectContaining({ pending: true }),
         }),
       );
       expect(request.spy.mock.lastCall?.[1]?.message?.attachments).toEqual([
@@ -2012,7 +2014,7 @@ describe('optimistic scheduled message operations', () => {
       const expected = {
         ...sm,
         message: { ...sm.message, custom: {}, text: 'edited' },
-        requestState: 'inFlight',
+        localMetadata: { requestState: 'inFlight' },
         scheduled_at: msToNs(scheduledAt.getTime()),
         updated_at: expect.any(Number),
       };
@@ -2186,7 +2188,11 @@ describe('optimistic scheduled message operations', () => {
 
       const sending = channel.messageOperations.sendScheduledMessageNow(sm.id);
 
-      const sendingCopy = { ...sm, requestState: 'inFlight', status: 'sending' };
+      const sendingCopy = {
+        ...sm,
+        localMetadata: { requestState: 'inFlight' },
+        status: 'sending',
+      };
       expect(listed(channel)).toEqual([sendingCopy]);
       expect(all.items).toEqual([sendingCopy]);
 
@@ -2289,7 +2295,7 @@ describe('optimistic scheduled message operations', () => {
         scheduledAt,
       );
 
-      const pending = listed(channel).find((item) => item.pending);
+      const pending = listed(channel).find((item) => item.localMetadata?.pending);
       expect(pending).toEqual(
         pendingCopy(client, {
           id: expect.any(String) as unknown as string,

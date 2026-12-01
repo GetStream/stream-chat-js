@@ -1,5 +1,9 @@
 import { SCHEDULED_MESSAGE_STATUS } from './constants';
-import { toEditedScheduledMessageContent, toLocalScheduledMessage } from './composition';
+import {
+  toEditedScheduledMessageContent,
+  toLocalScheduledMessage,
+  withLocalMetadata,
+} from './composition';
 import { isScheduledMessageNotFoundError } from './errors';
 import { dateToNs } from '../utils/time';
 import type { LocalMessage, MessageRequest, UserResponse } from '../types';
@@ -119,8 +123,8 @@ export class ScheduledMessageStatePolicy {
       const user = this.ctx.getUser();
       if (!options?.scheduled_at || !user) return { previous };
 
-      const applied: LocalScheduledMessage = {
-        ...toLocalScheduledMessage({
+      const applied = withLocalMetadata(
+        toLocalScheduledMessage({
           cid: this.ctx.getCid(),
           id,
           localMessage,
@@ -128,8 +132,8 @@ export class ScheduledMessageStatePolicy {
           scheduledAt: new Date(options.scheduled_at),
           user,
         }),
-        requestState: 'inFlight',
-      };
+        { requestState: 'inFlight' },
+      );
       this.ctx.ingest(applied);
       return { applied, previous };
     }
@@ -139,33 +143,37 @@ export class ScheduledMessageStatePolicy {
     if (kind === 'update') {
       const { localMessage, request } =
         params as ScheduledMessageOperationParams['update'];
-      const applied: LocalScheduledMessage = {
-        ...previous,
-        ...(request.scheduled_at
-          ? { scheduled_at: dateToNs(new Date(request.scheduled_at)) }
-          : {}),
-        message: request.message
-          ? toEditedScheduledMessageContent(
-              previous.message,
-              request.message,
-              localMessage?.attachments,
-            )
-          : previous.message,
-        requestState: 'inFlight',
-      };
+      const applied = withLocalMetadata(
+        {
+          ...previous,
+          ...(request.scheduled_at
+            ? { scheduled_at: dateToNs(new Date(request.scheduled_at)) }
+            : {}),
+          message: request.message
+            ? toEditedScheduledMessageContent(
+                previous.message,
+                request.message,
+                localMessage?.attachments,
+              )
+            : previous.message,
+        },
+        { requestState: 'inFlight' },
+      );
       this.ctx.ingest(applied);
       return { applied, previous };
     }
 
     if (kind === 'cancel' || kind === 'sendNow') {
-      const applied: LocalScheduledMessage = {
-        ...previous,
-        requestState: 'inFlight',
-        status:
-          kind === 'cancel'
-            ? SCHEDULED_MESSAGE_STATUS.Canceled
-            : SCHEDULED_MESSAGE_STATUS.Sending,
-      };
+      const applied = withLocalMetadata(
+        {
+          ...previous,
+          status:
+            kind === 'cancel'
+              ? SCHEDULED_MESSAGE_STATUS.Canceled
+              : SCHEDULED_MESSAGE_STATUS.Sending,
+        },
+        { requestState: 'inFlight' },
+      );
       this.ctx.ingest(applied);
       return { applied, previous };
     }
@@ -230,7 +238,7 @@ export class ScheduledMessageStatePolicy {
       const { applied } = optimistic;
       // The offline DB keeps what the queue will send, so it shows after a restart too.
       if (applied && this.ctx.get(applied.id) === applied) {
-        this.store({ ...applied, requestState: 'queued' });
+        this.store(withLocalMetadata(applied, { requestState: 'queued' }));
       }
       return;
     }
