@@ -1929,7 +1929,9 @@ export class Channel extends ChannelApi {
     if (removed?.length) {
       this._lowerUnreadCountForDeletedMessages(removed);
       this.messagePaginator.forgetRemovedInUnreadSnapshot(removed);
+      // Out of the snapshot now: a reload pending for an earlier rewind must not take them again.
       const ids = removed.map((message) => message.id);
+      ids.forEach((id) => this._rewindUnreadCandidates.delete(id));
       this.pinnedMessagesPaginator.batch(
         () => ids.forEach((id) => this.pinnedMessagesPaginator.removeItem({ id })),
         { coalesce: true },
@@ -2919,6 +2921,9 @@ export class Channel extends ChannelApi {
           this.messagePaginator.clearStateAndCache();
           this.pinnedMessagesPaginator.clearStateAndCache();
         }
+        // The unread snapshot went with the truncation: a pending rewind reload must not take the
+        // messages it may have hidden out of the next one.
+        this._rewindUnreadCandidates.clear();
 
         // system messages don't increment unread counts
         if (event.message) {
