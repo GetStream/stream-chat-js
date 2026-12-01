@@ -973,8 +973,8 @@ export class ChannelPaginator extends BasePaginator<Channel, ChannelQueryShape> 
     if (interval && pageCount > 1) this.setActiveInterval(interval);
     this.state.partialNext({
       offset: this.items?.length ?? 0,
-      // optimistically assume we have more pages, at worst it's one extra pagination attempt
-      hasMoreTail: true,
+      // a short page is the end; otherwise assume more, at worst one extra pagination attempt
+      hasMoreTail: !reachedEnd,
     });
   };
 
