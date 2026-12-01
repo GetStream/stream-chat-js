@@ -233,6 +233,12 @@ export class Channel extends ChannelApi {
   private _reloadInFlight?: Promise<boolean>;
   /** The one reload queued behind {@link _reloadInFlight} (`reload({ afterInFlight: true })`). */
   private _trailingReload?: Promise<boolean>;
+  /**
+   * Loaded messages that rewinds with an unknown hidden range may have hidden, by ID, waiting for
+   * the reloads that tell which ones are gone (see {@link _reloadAfterRewind}). Shared by the
+   * rewinds of one reload chain, so each message leaves the unread snapshot once.
+   */
+  private _rewindUnreadCandidates = new Map<string, LocalMessage>();
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1963,24 +1969,41 @@ export class Channel extends ChannelApi {
   ) {
     // Only when the range was unknown (a local removal has updated the snapshot already): the
     // loaded server-confirmed messages the rewind may have hidden, to tell after the reload which
-    // ones it removed.
-    const candidates =
-      removedLocally === null && rewoundAt != null
-        ? this.messagePaginator.anchoredHeadItems.filter(
-            (message) =>
-              message.status !== 'sending' &&
-              message.status !== 'failed' &&
-              message.type !== 'error' &&
-              message.created_at <= rewoundAt,
-          )
-        : [];
-    runDetached(this.reload({ afterInFlight: true }), {
+    // ones it removed. Kept in one map: rewinds whose reloads share a request (a trailing reload)
+    // pick out the same messages, which must leave the snapshot once.
+    if (removedLocally === null && rewoundAt != null) {
+      for (const message of this.messagePaginator.anchoredHeadItems) {
+        if (
+          message.status !== 'sending' &&
+          message.status !== 'failed' &&
+          message.type !== 'error' &&
+          message.created_at <= rewoundAt
+        ) {
+          this._rewindUnreadCandidates.set(message.id, message);
+        }
+      }
+    }
+    // The ones not taken out wait for a reload queued behind this one, whose request follows a
+    // later rewind; with none queued, the rewinds did not hide them (or nothing reloaded).
+    const dropCandidatesUnlessQueued = () => {
+      if (!this._reloadInFlight && !this._trailingReload) {
+        this._rewindUnreadCandidates.clear();
+      }
+    };
+    const reload = this.reload({ afterInFlight: true });
+    reload.catch(dropCandidatesUnlessQueued);
+    runDetached(reload, {
       context: 'channelRewound',
       onSuccessCallback: (reloaded) => {
-        if (!reloaded || this.pendingDisposal) return;
-        this.messagePaginator.forgetRemovedInUnreadSnapshot(
-          candidates.filter((message) => !this.messagePaginator.getItem(message.id)),
-        );
+        if (!reloaded || this.pendingDisposal) return dropCandidatesUnlessQueued();
+        const gone: LocalMessage[] = [];
+        for (const [id, message] of this._rewindUnreadCandidates) {
+          if (this.messagePaginator.getItem(id)) continue;
+          gone.push(message);
+          this._rewindUnreadCandidates.delete(id);
+        }
+        this.messagePaginator.forgetRemovedInUnreadSnapshot(gone);
+        dropCandidatesUnlessQueued();
         this.getClient().channelManager.ingestChannel(this);
       },
     });
