@@ -339,6 +339,26 @@ describe('distinct channel asked for again after it was deleted', () => {
 
         expect(fresh.pendingDisposal).toBe(true);
       });
+
+      it('forgets the deletion once its event arrived', async () => {
+        const recorded = () =>
+          (
+            client.channelManager as unknown as {
+              locallyDeletedChannels: Map<string, number>;
+            }
+          ).locallyDeletedChannels;
+        await client.channel('messaging', 'general').delete();
+        await client.channel('messaging', 'random').delete();
+        expect([...recorded().keys()]).toEqual(['messaging:general', 'messaging:random']);
+        client.channel('messaging', 'general');
+
+        // stale: dropped
+        client.dispatchEvent(deletionEvent('messaging:general', deletedAt));
+        // before the channel was created again: applied
+        client.dispatchEvent(deletionEvent('messaging:random', deletedAt));
+
+        expect(recorded().size).toBe(0);
+      });
     });
   });
 });

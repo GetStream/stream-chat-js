@@ -700,7 +700,8 @@ export class ChannelManager extends WithSubscriptions {
   /**
    * Whether `event` reports a deletion `channel.delete()` applied already (same `deleted_at`),
    * arriving after another instance took the cid (the channel created again): applying it would
-   * dispose that instance and drop it from the lists.
+   * dispose that instance and drop it from the lists. Any deletion event for the cid consumes the
+   * recorded deletion, stale or not.
    *
    * @internal
    */
@@ -712,9 +713,11 @@ export class ChannelManager extends WithSubscriptions {
       return false;
     }
     const { cid } = event;
-    const deletedAt = event.channel?.deleted_at;
-    if (!cid || deletedAt == null) return false;
-    return this.locallyDeletedChannels.get(cid) === deletedAt && !!this.get(cid);
+    if (!cid) return false;
+    const recorded = this.locallyDeletedChannels.get(cid);
+    if (recorded == null) return false;
+    this.locallyDeletedChannels.delete(cid);
+    return recorded === event.channel?.deleted_at && !!this.get(cid);
   }
 
   /**
