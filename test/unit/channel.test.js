@@ -1479,8 +1479,10 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.state.members).to.be.empty;
 			expect(channel.state.membership).to.be.empty;
 
+			// as the API sends it: the sync fills a missing `notifications_muted`
 			const currentMember = generateMember({
 				user,
+				notifications_muted: false,
 				pinned_at: convertDateToTimestamp(new Date().toISOString()),
 				archived_at: new Date().toISOString(),
 			});
@@ -1549,7 +1551,7 @@ describe('Channel _handleChannelEvent', function () {
 		});
 
 		it('member.removed for the current user clears ChannelState.membership', () => {
-			const currentMember = generateMember({ user });
+			const currentMember = generateMember({ user, notifications_muted: false });
 			const otherMember = generateMember({ user: otherUser });
 			channel._handleChannelEvent({ type: 'member.added', user, member: currentMember });
 			channel._handleChannelEvent({
@@ -1575,7 +1577,7 @@ describe('Channel _handleChannelEvent', function () {
 		});
 
 		it('member.removed removes event.member, not an event.user who removed them', () => {
-			const currentMember = generateMember({ user });
+			const currentMember = generateMember({ user, notifications_muted: false });
 			const otherMember = generateMember({ user: otherUser });
 			channel._handleChannelEvent({ type: 'member.added', user, member: currentMember });
 			channel._handleChannelEvent({
@@ -3846,17 +3848,141 @@ describe('reactive channel mute status', () => {
 			expect(channel.state.members.me.notifications_muted).to.be.true;
 		});
 
+		const channelResponse = (notificationsMuted) =>
+			generateChannel({
+				channel: { id: 'mute-reactivity' },
+				membership: ownMember(notificationsMuted),
+				members: [ownMember(notificationsMuted)],
+			});
+		const timedMute = (expires) => ({
+			channel: { cid: channel.cid },
+			created_at: convertDateToTimestamp('2024-01-01T00:00:00.000Z'),
+			expires,
+		});
+
 		it('keeps the stored value of an offline restore, which runs before connection.ok', () => {
-			channel.state.partialNext({ offlineMode: true });
+			client.hydrateChannels([channelResponse(true)], { offlineMode: true });
+
+			expect(client.mutedChannels).to.eql([]);
+			expect(channel.offlineMode).to.be.true;
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('corrects the first live response for a channel restored offline', () => {
+			client.hydrateChannels([channelResponse(false)], { offlineMode: true });
+			muteThisChannel();
+
+			// `offlineMode` is still true while the live response is applied
+			channel.applyChannelStateFromResponse(channelResponse(false), {
+				isLatestMessageSet: true,
+			});
+
+			expect(channel.offlineMode).to.be.false;
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('keeps the server value of a timed mute from a query response', () => {
+			// The device clock says the mute ended, the server (with its own clock) says it has not.
+			client.mutedChannels = [timedMute(msToNs(Date.now() - 1000))];
 
 			channel._initializeState({
 				membership: ownMember(true),
 				members: [ownMember(true)],
 			});
 
-			expect(client.mutedChannels).to.eql([]);
+			expect(channel.state.getLatestValue().muteStatus.muted).to.be.false;
 			expect(channel.state.membership.notifications_muted).to.be.true;
 			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('fills a timed mute from the mutes when the response leaves the field out', () => {
+			client.mutedChannels = [timedMute(msToNs(Date.now() + 60_000))];
+			const { notifications_muted, ...member } = ownMember(false);
+
+			channel._initializeState({ membership: member, members: [member] });
+
+			expect(notifications_muted).to.be.false;
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('corrects a member.updated for the current user that predates the mute', () => {
+			channel.state.partialNext({
+				membership: ownMember(false),
+				members: { me: ownMember(false) },
+			});
+			muteThisChannel();
+
+			channel._handleChannelEvent({
+				type: 'member.updated',
+				cid: channel.cid,
+				member: {
+					...ownMember(false),
+					pinned_at: convertDateToTimestamp('2024-01-02T00:00:00.000Z'),
+				},
+			});
+
+			expect(channel.state.membership.pinned_at).to.not.be.undefined;
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('applies the mutes in the mute() response before the event lands', async () => {
+			channel.state.partialNext({
+				membership: ownMember(false),
+				members: { me: ownMember(false) },
+			});
+			vi.spyOn(client.api, 'sendRequest').mockResolvedValue({
+				duration: '1ms',
+				own_user: {
+					id: 'me',
+					channel_mutes: [
+						{
+							channel: { cid: channel.cid },
+							created_at: convertDateToTimestamp('2024-01-01T00:00:00.000Z'),
+						},
+					],
+				},
+			});
+
+			await channel.mute();
+			// a query response read before the event lands
+			channel._initializeState({
+				membership: ownMember(true),
+				members: [ownMember(true)],
+			});
+
+			expect(client.mutedChannels.map((mute) => mute.channel.cid)).to.eql([channel.cid]);
+			expect(channel.state.getLatestValue().muteStatus.muted).to.be.true;
+			expect(channel.state.membership.notifications_muted).to.be.true;
+			expect(channel.state.members.me.notifications_muted).to.be.true;
+		});
+
+		it('removes the unmuted channels from the mutes after unmute()', async () => {
+			const other = { channel: { cid: 'messaging:other' }, created_at: 1 };
+			client.dispatchEvent({
+				type: 'notification.channel_mutes_updated',
+				me: { channel_mutes: [timedMute(undefined), other] },
+			});
+			channel.state.partialNext({
+				membership: ownMember(true),
+				members: { me: ownMember(true) },
+			});
+			vi.spyOn(client.api, 'sendRequest').mockResolvedValue({ duration: '1ms' });
+
+			await channel.unmute();
+			// a query response read before the event lands
+			channel._initializeState({
+				membership: ownMember(false),
+				members: [ownMember(false)],
+			});
+
+			expect(client.mutedChannels).to.eql([other]);
+			expect(channel.state.getLatestValue().muteStatus.muted).to.be.false;
+			expect(channel.state.membership.notifications_muted).to.be.false;
+			expect(channel.state.members.me.notifications_muted).to.be.false;
 		});
 
 		it('leaves the membership of a channel the user is not a member of empty', () => {
