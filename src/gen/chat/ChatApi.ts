@@ -40,6 +40,7 @@ import type {
   GetApplicationResponse,
   GetBlockedUsersResponse,
   GetDraftResponse,
+  GetHookEventsResponse,
   GetManyMessagesResponse,
   GetMessageResponse,
   GetOGResponse,
@@ -673,12 +674,12 @@ export class ChatApi {
       id_gt?: string;
       id_lte?: string;
       id_lt?: string;
-      pinned_at_after_or_equal?: Date;
-      pinned_at_after?: Date;
-      pinned_at_before_or_equal?: Date;
-      pinned_at_before?: Date;
+      pinned_at_after_or_equal?: Date | string;
+      pinned_at_after?: Date | string;
+      pinned_at_before_or_equal?: Date | string;
+      pinned_at_before?: Date | string;
       id_around?: string;
-      pinned_at_around?: Date;
+      pinned_at_around?: Date | string;
       sort?: Array<SortParamRequest>;
       member_custom_include?: Array<string>;
     },
@@ -1496,6 +1497,21 @@ export class ChatApi {
     );
   }
 
+  getHookEvents(
+    request?: { product?: Array<string> },
+    requestOptions?: StreamRequestOptions,
+  ): Promise<StreamResponse<GetHookEventsResponse>> {
+    return this.apiClient.sendRequest<GetHookEventsResponse>(
+      'GET',
+      '/api/v2/hook/events',
+      undefined,
+      request,
+      undefined,
+      undefined,
+      requestOptions,
+    );
+  }
+
   longPoll(
     request?: { connection_id?: string; close?: boolean; json?: WSAuthMessage },
     requestOptions?: StreamRequestOptions,
@@ -1977,14 +1993,14 @@ export class ChatApi {
   }
 
   getBlockedUsers(
-    _request?: Record<string, never>,
+    request?: { limit?: number; next?: string },
     requestOptions?: StreamRequestOptions,
   ): Promise<StreamResponse<GetBlockedUsersResponse>> {
     return this.apiClient.sendRequest<GetBlockedUsersResponse>(
       'GET',
       '/api/v2/users/block',
       undefined,
-      undefined,
+      request,
       undefined,
       undefined,
       requestOptions,

@@ -392,12 +392,12 @@ export class ChannelApi {
       id_gt?: string;
       id_lte?: string;
       id_lt?: string;
-      pinned_at_after_or_equal?: Date;
-      pinned_at_after?: Date;
-      pinned_at_before_or_equal?: Date;
-      pinned_at_before?: Date;
+      pinned_at_after_or_equal?: Date | string;
+      pinned_at_after?: Date | string;
+      pinned_at_before_or_equal?: Date | string;
+      pinned_at_before?: Date | string;
       id_around?: string;
-      pinned_at_around?: Date;
+      pinned_at_around?: Date | string;
       sort?: Array<SortParamRequest>;
       member_custom_include?: Array<string>;
     },
