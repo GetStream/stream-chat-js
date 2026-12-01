@@ -13,7 +13,12 @@ import type {
 } from '../../gen/models';
 import type { LocalScheduledMessage } from '../../scheduledMessages/types';
 import { SCHEDULED_MESSAGE_ACTIVE_STATUSES } from '../../scheduledMessages/constants';
+import {
+  getQueuedScheduledMessageIds,
+  replaceStoredScheduledMessages,
+} from '../../scheduledMessages/persistence';
 import { generateUUIDv4 } from '../../utils';
+import { chatLoggerSystem } from '../../logger';
 
 export type ScheduledMessagePaginatorOptions = {
   client: StreamChat;
@@ -228,7 +233,11 @@ export class ScheduledMessagePaginator extends BasePaginator<
    * success clears it. Only the first load publishes `isLoading`. A call while one is in flight
    * joins it.
    */
-  reload = (): Promise<void> => {
+  reload = async (): Promise<void> => {
+    if (!this.hasLoadedPage) {
+      await this.toTail();
+      return;
+    }
     if (!this.reloadInFlight) {
       const inFlight = this.reloadFirstPage().finally(() => {
         if (this.reloadInFlight === inFlight) this.reloadInFlight = undefined;
@@ -269,6 +278,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
         this.hydrate(items, itemIdsAtRequest);
       }
       applied = true;
+      this.populateOfflineDbAfterQuery({ items: this.items });
     } finally {
       if (!this.reloadWasSuperseded(generation)) {
         const clearError = applied && this.lastQueryError;
@@ -280,6 +290,74 @@ export class ScheduledMessagePaginator extends BasePaginator<
         }
       }
     }
+  };
+
+  override get isOfflineSupportEnabled() {
+    return !!this.client.offlineDb;
+  }
+
+  /**
+   * The stored messages the list matches, up to a page. One whose request waits in the offline queue
+   * is `queued`, and `pending` too when the server does not have it yet. Their channels missing from
+   * state are put there from the offline DB, in no channel list.
+   */
+  override preloadFirstPageFromOfflineDb = async (): Promise<
+    LocalScheduledMessage[] | undefined
+  > => {
+    const { channelManager, offlineDb, userID } = this.client;
+    if (!offlineDb || !userID) return undefined;
+    const wasStateReset = this.makeStateResetWatcher();
+    try {
+      const { cid, status } = this.buildMatchFilters();
+      const [stored, { queued, unsent }] = await Promise.all([
+        offlineDb.getScheduledMessages({ cid, limit: this.pageSize, statuses: status }),
+        getQueuedScheduledMessageIds(offlineDb),
+      ]);
+      if (!stored?.length) return undefined;
+      const cids = [...new Set(stored.map(({ cid }) => cid))].filter(
+        (cid) => !channelManager.get(cid),
+      );
+      if (cids.length) {
+        const channels = await offlineDb.getChannels({ cids, userId: userID });
+        // a channel may have been queried while the DB was read
+        const missing = (channels ?? []).filter(
+          ({ channel }) => channel && !channelManager.get(channel.cid),
+        );
+        if (missing.length && !wasStateReset()) {
+          this.client.hydrateChannels(missing, { offlineMode: true });
+        }
+      }
+      return stored.map((scheduledMessage) =>
+        queued.has(scheduledMessage.id)
+          ? {
+              ...scheduledMessage,
+              requestState: 'queued' as const,
+              ...(unsent.has(scheduledMessage.id) ? { pending: true } : {}),
+            }
+          : scheduledMessage,
+      );
+    } catch (error) {
+      chatLoggerSystem
+        .getLogger('offline-db')
+        .warn('Reading the stored scheduled messages failed.', { error });
+      return undefined;
+    }
+  };
+
+  /** Replaces the stored messages the list matches with its first page. */
+  override populateOfflineDbAfterQuery = ({
+    items,
+  }: {
+    items: LocalScheduledMessage[] | undefined;
+  }) => {
+    const { offlineDb } = this.client;
+    if (!offlineDb || !items) return undefined;
+    const { cid, status } = this.buildMatchFilters();
+    offlineDb.executeQuerySafely(
+      (db) => replaceStoredScheduledMessages(db, { cid, statuses: status }, items),
+      { method: 'replaceStoredScheduledMessages' },
+    );
+    return undefined;
   };
 
   /**
@@ -303,19 +381,9 @@ export class ScheduledMessagePaginator extends BasePaginator<
           !pageIds.has(id) &&
           (!itemIdsAtRequest.has(id) || !this.isServerConfirmedItem(id)),
       );
-    const keptIds = new Set([
-      ...pageIds,
-      ...takenSinceRequest.map(getScheduledMessageId),
-    ]);
-
     this.batch(
       () => {
-        this.setIntervals([]);
-        this.setActiveInterval(undefined);
-        this.clearIntervalViews();
-        this._itemIndex.values().forEach(({ id }) => {
-          if (!keptIds.has(id)) this._itemIndex.remove(id);
-        });
+        this.clearItemStorage();
         this.setItems({
           cursor: tailward
             ? { headward: null, tailward }

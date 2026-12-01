@@ -456,6 +456,24 @@ describe("a channel's scheduled messages", () => {
       );
     });
 
+    it('keeps a message an event brought while the request was out', async () => {
+      const { client } = setup();
+      const channel = client.channelManager.ensure({ id: 'a', type: 'messaging' });
+      const held = generateScheduledMessage({ cid: 'messaging:a', id: 'held' });
+      channel.scheduledMessagesPaginator.hydrate([held]);
+      const fresh = generateScheduledMessage({ cid: 'messaging:a', id: 'fresh' });
+      const response = deferred<unknown>();
+      vi.spyOn(client, 'queryChannels').mockReturnValue(response.promise as never);
+
+      const querying = client.queryChannelsAndHydrate({});
+      client.scheduledMessagePaginators.ingest(fresh);
+      channel.scheduledMessagesPaginator.ingestItem(fresh);
+      response.resolve({ channels: [channelState([], 'a')], duration: '' });
+      await querying;
+
+      expect(listed(channel).map(({ id }) => id)).toEqual(['fresh']);
+    });
+
     it('fills no list when the integrator turned scheduled messages off', async () => {
       const { client } = setup();
       const channel = client.channelManager.ensure({ id: 'a', type: 'messaging' });
@@ -1334,12 +1352,13 @@ describe("a channel's scheduled messages", () => {
       expect(queryScheduledMessages).not.toHaveBeenCalled();
     });
 
-    it('loads once when several threads of the channel open while it loads', () => {
+    it('loads once when several threads of the channel open while it loads', async () => {
       const { channel, client, queryScheduledMessages } = setupThread();
       queryScheduledMessages.mockReturnValue(new Promise(() => undefined));
 
       registerThread(client, channel, 'first').activate();
       registerThread(client, channel, 'second').activate();
+      await new Promise((resolve) => setTimeout(resolve, 0));
 
       expect(queryScheduledMessages).toHaveBeenCalledOnce();
     });

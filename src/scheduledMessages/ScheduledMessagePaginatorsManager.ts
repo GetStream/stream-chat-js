@@ -259,6 +259,19 @@ export class ScheduledMessagePaginatorsManager extends WithSubscriptions {
             ?.run(event, this.eventHandlerContext);
         }).unsubscribe,
       );
+      // A first connect runs no connection recovery, so the lists reload once the offline sync ends.
+      this.addUnsubscribeFunction(
+        this.client.wsConnection.state.subscribeWithSelector(
+          ({ isHealthy }) => ({ isHealthy }),
+          ({ isHealthy }) => {
+            if (!isHealthy) return;
+            this.client.offlineDb?.syncManager.scheduleSyncStatusChangeCallback(
+              MANAGER_NAME,
+              this.recover,
+            );
+          },
+        ),
+      );
     }
 
     this.incrementRefCount();

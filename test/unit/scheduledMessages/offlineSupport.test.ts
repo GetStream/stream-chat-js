@@ -30,6 +30,13 @@ const generateScheduledMessage = (
     ...data,
   }) as ScheduledMessageResponse;
 
+const scheduledMessageLimits = {
+  scheduled_messages_max_lead_time_seconds: 120 * 24 * 60 * 60,
+  scheduled_messages_max_per_channel: 10,
+  scheduled_messages_max_per_user: 100,
+  scheduled_messages_min_lead_time_seconds: 60,
+};
+
 const inHours = (hours: number) => new Date(Date.now() + hours * 60 * 60 * 1000);
 
 const deferred = <T>() => {
@@ -760,5 +767,473 @@ describe('scheduled messages with offline support', () => {
         expect(db.upsertScheduledMessages).not.toHaveBeenCalled();
       },
     );
+  });
+
+  describe('a channel hydrated with its scheduled messages', () => {
+    const storedChannelState = (scheduled_messages: ScheduledMessageResponse[]) =>
+      ({
+        ...mockChannelQueryResponse,
+        channel: {
+          ...mockChannelQueryResponse.channel,
+          config: {
+            ...mockChannelQueryResponse.channel.config,
+            ...scheduledMessageLimits,
+          },
+        },
+        scheduled_messages,
+      }) as never;
+
+    it('fills its scheduled list from the offline DB, without a query', () => {
+      const { channel, client } = setup();
+      const queryScheduledMessages = vi.spyOn(client, 'queryScheduledMessages');
+      const stored = generateScheduledMessage({ id: 'a' });
+
+      client.hydrateChannels([storedChannelState([stored])], { offlineMode: true });
+      channel.ensureScheduledMessagesLoaded();
+
+      expect(listed(channel.scheduledMessagesPaginator)).toEqual([stored]);
+      expect(queryScheduledMessages).not.toHaveBeenCalled();
+    });
+
+    it('fills it from a live response the same way', () => {
+      const { channel, client } = setup();
+      const live = generateScheduledMessage({ id: 'b' });
+
+      client.hydrateChannels([storedChannelState([live])]);
+
+      expect(listed(channel.scheduledMessagesPaginator)).toEqual([live]);
+    });
+  });
+
+  describe('a list opened with offline support', () => {
+    const otherCid = `${channelType}:other`;
+
+    const queryResponse = (
+      scheduled_messages: ScheduledMessageResponse[],
+      next?: string,
+    ) => ({ duration: '', next, scheduled_messages }) as never;
+
+    /** `stored` answers the list's read of the DB, `all` its read of every stored message. */
+    const storeInDb = (
+      db: ReturnType<typeof setup>['db'],
+      stored: ScheduledMessageResponse[],
+      all: ScheduledMessageResponse[] = stored,
+    ) =>
+      db.getScheduledMessages.mockImplementation(
+        async ({
+          cid,
+          limit,
+          statuses,
+        }: {
+          cid?: string;
+          limit?: number;
+          statuses?: string[];
+        }) =>
+          limit
+            ? stored
+            : all.filter(
+                (scheduledMessage) =>
+                  (!cid || scheduledMessage.cid === cid) &&
+                  (!statuses || statuses.includes(scheduledMessage.status)),
+              ),
+      );
+
+    const setupList = () => {
+      const context = setup();
+      const paginator = new ScheduledMessagePaginator({ client: context.client });
+      context.client.scheduledMessagePaginators.insertPaginator({ paginator });
+      const queryScheduledMessages = vi.spyOn(context.client, 'queryScheduledMessages');
+      return { ...context, paginator, queryScheduledMessages };
+    };
+
+    it('shows the stored messages while its first page loads, queued ones marked', async () => {
+      const { db, paginator, queryScheduledMessages, tasks } = setupList();
+      const stored = generateScheduledMessage({ id: 'a', scheduled_at: msToNs(3000) });
+      const unsent = generateScheduledMessage({ id: 'p', scheduled_at: msToNs(1000) });
+      const edited = generateScheduledMessage({ id: 'e', scheduled_at: msToNs(2000) });
+      storeInDb(db, [unsent, edited, stored]);
+      tasks.push(
+        { id: 1, messageId: 'p', payload: [{}], type: 'schedule-message' } as never,
+        {
+          id: 2,
+          messageId: 'e',
+          payload: [{}],
+          type: 'update-scheduled-message',
+        } as never,
+      );
+      const request = deferred<never>();
+      queryScheduledMessages.mockReturnValue(request.promise);
+
+      const loading = paginator.reload();
+      await flush();
+
+      expect(listed(paginator)).toEqual([
+        { ...unsent, pending: true, requestState: 'queued' },
+        { ...edited, requestState: 'queued' },
+        stored,
+      ]);
+
+      const fresh = generateScheduledMessage({ id: 'b' });
+      request.resolve(queryResponse([unsent, fresh]));
+      await loading;
+
+      expect(listed(paginator).map(({ id }) => id)).toEqual(['p', 'b']);
+      expect(listed(paginator)[0]).toBe(unsent);
+    });
+
+    it('keeps the stored messages when its first page fails, and a reload replaces them', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      const stored = generateScheduledMessage({ id: 'a' });
+      storeInDb(db, [stored]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+
+      await paginator.reload();
+
+      expect(listed(paginator)).toEqual([stored]);
+      expect(paginator.lastQueryError).toBeUndefined();
+
+      const fresh = generateScheduledMessage({ id: 'b' });
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([fresh]));
+      await paginator.reload();
+
+      expect(listed(paginator)).toEqual([fresh]);
+    });
+
+    /** Registers the manager's subscriptions and connects, so the next sync end reloads the lists. */
+    const connectAndGetSyncCallback = ({ client, db }: ReturnType<typeof setupList>) => {
+      const scheduleCallback = vi.spyOn(
+        db.syncManager,
+        'scheduleSyncStatusChangeCallback',
+      );
+      client.scheduledMessagePaginators.registerSubscriptions();
+      client.wsConnection._setStatus({ connectionId: 'back', isHealthy: true });
+      const call = scheduleCallback.mock.calls.find(
+        ([tag]) => tag === 'ScheduledMessagePaginatorsManager',
+      );
+      if (!call) throw new Error('no sync callback scheduled');
+      return call[1];
+    };
+
+    it('loads once the offline sync ends after its first page failed', async () => {
+      const context = setupList();
+      const { db, paginator, queryScheduledMessages } = context;
+      const stored = generateScheduledMessage({ id: 'a' });
+      storeInDb(db, [stored]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+      await paginator.reload();
+
+      expect(listed(paginator)).toEqual([stored]);
+
+      const fresh = generateScheduledMessage({ id: 'b' });
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([fresh]));
+      await connectAndGetSyncCallback(context)();
+
+      expect(listed(paginator)).toEqual([fresh]);
+    });
+
+    it("leaves a channel's own list to its channel when the offline sync ends", async () => {
+      const context = setupList();
+      const { channel, paginator, queryScheduledMessages } = context;
+      queryScheduledMessages.mockRejectedValue(new Error('offline'));
+      await channel.scheduledMessagesPaginator.reload();
+      context.client.scheduledMessagePaginators.removePaginator(paginator);
+      queryScheduledMessages.mockClear();
+
+      await connectAndGetSyncCallback(context)();
+
+      expect(queryScheduledMessages).not.toHaveBeenCalled();
+    });
+
+    it('pages nowhere while the stored messages load', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      const read = deferred<ScheduledMessageResponse[]>();
+      db.getScheduledMessages.mockReturnValue(read.promise);
+      const fresh = generateScheduledMessage({ id: 'b' });
+      queryScheduledMessages.mockResolvedValue(queryResponse([fresh]));
+
+      const loading = paginator.reload();
+      await paginator.toTail();
+      read.resolve([generateScheduledMessage({ id: 'a' })]);
+      await loading;
+
+      expect(queryScheduledMessages).toHaveBeenCalledOnce();
+      expect(listed(paginator)).toEqual([fresh]);
+    });
+
+    it('loads the first page when paged from the stored messages', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      storeInDb(db, [generateScheduledMessage({ id: 'a' })]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+      await paginator.reload();
+      const first = generateScheduledMessage({ id: 'b', scheduled_at: msToNs(1000) });
+      const second = generateScheduledMessage({ id: 'c', scheduled_at: msToNs(2000) });
+      queryScheduledMessages
+        .mockResolvedValueOnce(queryResponse([first], 'next-page'))
+        .mockResolvedValueOnce(queryResponse([second]));
+
+      await paginator.toTail();
+
+      expect(queryScheduledMessages.mock.lastCall?.[0]).not.toHaveProperty('next');
+      expect(listed(paginator)).toEqual([first]);
+
+      await paginator.toTail();
+
+      expect(queryScheduledMessages.mock.lastCall?.[0]).toMatchObject({
+        next: 'next-page',
+      });
+      expect(listed(paginator)).toEqual([first, second]);
+    });
+
+    it('settles on the first page when paged during the reload that replaces the stored messages', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      storeInDb(db, [generateScheduledMessage({ id: 'a' })]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+      await paginator.reload();
+      const first = generateScheduledMessage({ id: 'b', scheduled_at: msToNs(1000) });
+      const second = generateScheduledMessage({ id: 'c', scheduled_at: msToNs(2000) });
+      const reloadRequest = deferred<never>();
+      queryScheduledMessages
+        .mockReturnValueOnce(reloadRequest.promise)
+        .mockResolvedValueOnce(queryResponse([first], 'next-page'))
+        .mockResolvedValueOnce(queryResponse([second]));
+
+      const reloading = paginator.reload();
+      await paginator.toTail();
+      reloadRequest.resolve(queryResponse([first], 'next-page'));
+      await reloading;
+      await paginator.toTail();
+
+      expect(listed(paginator)).toEqual([first, second]);
+    });
+
+    it('replaces the stored messages it matches with its first page', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      const kept = generateScheduledMessage({ id: 'a' });
+      const gone = generateScheduledMessage({ cid: otherCid, id: 'gone' });
+      const failed = generateScheduledMessage({ id: 'f', status: 'failed' });
+      const sent = generateScheduledMessage({ id: 's', status: 'sent' as never });
+      storeInDb(db, [], [kept, gone, failed, sent]);
+      queryScheduledMessages.mockResolvedValue(queryResponse([kept]));
+
+      await paginator.reload();
+      await flush();
+
+      expect(db.upsertScheduledMessages).toHaveBeenCalledWith({
+        execute: false,
+        scheduledMessages: [kept],
+      });
+      expect(db.deleteScheduledMessages).toHaveBeenCalledWith({
+        execute: false,
+        ids: ['gone', 'f'],
+      });
+    });
+
+    it("deletes only the stored messages a channel's list matches", async () => {
+      const { channel, db, queryScheduledMessages } = setupList();
+      const gone = generateScheduledMessage({ id: 'gone' });
+      const otherChannels = generateScheduledMessage({ cid: otherCid, id: 'other' });
+      storeInDb(db, [], [gone, otherChannels]);
+      queryScheduledMessages.mockResolvedValue(queryResponse([]));
+
+      await channel.scheduledMessagesPaginator.reload();
+      await flush();
+
+      expect(db.deleteScheduledMessages).toHaveBeenCalledWith({
+        execute: false,
+        ids: ['gone'],
+      });
+    });
+
+    it('pages on from a reload that replaced the stored messages', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      const first = generateScheduledMessage({ id: 'a', scheduled_at: msToNs(1000) });
+      const second = generateScheduledMessage({ id: 'b', scheduled_at: msToNs(2000) });
+      storeInDb(db, [first]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+      await paginator.reload();
+
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([first], 'next-page'));
+      await paginator.reload();
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([second]));
+      await paginator.toTail();
+
+      expect(listed(paginator)).toEqual([first, second]);
+    });
+
+    it('pages on from a channel query that replaced the stored messages', async () => {
+      const { channel, db, queryScheduledMessages } = setupList();
+      storeInDb(db, [generateScheduledMessage({ id: 'a' })]);
+      queryScheduledMessages.mockRejectedValueOnce(new Error('offline'));
+      await channel.scheduledMessagesPaginator.reload();
+      const fresh = generateScheduledMessage({ id: 'b' });
+      vi.spyOn(channel, 'getOrCreate').mockResolvedValue({
+        ...mockChannelQueryResponse,
+        channel: {
+          ...mockChannelQueryResponse.channel,
+          config: {
+            ...mockChannelQueryResponse.channel.config,
+            ...scheduledMessageLimits,
+          },
+        },
+        scheduled_messages: [fresh],
+      } as never);
+
+      await channel.query();
+      await channel.scheduledMessagesPaginator.toTail();
+
+      expect(listed(channel.scheduledMessagesPaginator)).toEqual([fresh]);
+      expect(queryScheduledMessages).toHaveBeenCalledOnce();
+    });
+
+    it('stores what a reload of a loaded list returns', async () => {
+      const { db, paginator, queryScheduledMessages } = setupList();
+      const first = generateScheduledMessage({ id: 'a' });
+      const second = generateScheduledMessage({ id: 'b' });
+      storeInDb(db, [], [first]);
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([first]));
+      await paginator.reload();
+      await flush();
+      db.upsertScheduledMessages.mockClear();
+
+      queryScheduledMessages.mockResolvedValueOnce(queryResponse([second]));
+      await paginator.reload();
+      await flush();
+
+      expect(db.upsertScheduledMessages).toHaveBeenCalledWith({
+        execute: false,
+        scheduledMessages: [second],
+      });
+      expect(db.deleteScheduledMessages).toHaveBeenLastCalledWith({
+        execute: false,
+        ids: ['a'],
+      });
+    });
+
+    it('puts the channels of the stored messages that are not in state there, in no list', async () => {
+      const { client, db, paginator, queryScheduledMessages } = setupList();
+      storeInDb(db, [
+        generateScheduledMessage({ cid: otherCid, id: 'a' }),
+        generateScheduledMessage({ id: 'b' }),
+      ]);
+      const otherChannel = {
+        ...mockChannelQueryResponse,
+        channel: { ...mockChannelQueryResponse.channel, cid: otherCid, id: 'other' },
+      };
+      db.getChannels.mockResolvedValue([otherChannel]);
+      const hydrateChannels = vi.spyOn(client, 'hydrateChannels');
+      const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
+      queryScheduledMessages.mockRejectedValue(new Error('offline'));
+
+      await paginator.reload();
+
+      expect(db.getChannels).toHaveBeenCalledOnce();
+      expect(db.getChannels).toHaveBeenCalledWith({ cids: [otherCid], userId: 'user1' });
+      expect(hydrateChannels).toHaveBeenCalledWith([otherChannel], { offlineMode: true });
+      expect(client.channelManager.get(otherCid)).toBeDefined();
+      expect(ingestChannel).not.toHaveBeenCalled();
+    });
+
+    it('puts no channel in state once reset while reading it', async () => {
+      const { client, db, paginator, queryScheduledMessages } = setupList();
+      storeInDb(db, [generateScheduledMessage({ cid: otherCid, id: 'a' })]);
+      const read = deferred<never>();
+      db.getChannels.mockReturnValue(read.promise);
+      queryScheduledMessages.mockRejectedValue(new Error('offline'));
+
+      const loading = paginator.reload();
+      await flush();
+      paginator.resetState();
+      read.resolve([
+        {
+          ...mockChannelQueryResponse,
+          channel: { ...mockChannelQueryResponse.channel, cid: otherCid, id: 'other' },
+        },
+      ] as never);
+      await loading;
+
+      expect(client.channelManager.get(otherCid)).toBeUndefined();
+    });
+
+    describe("a channel query's scheduled messages", () => {
+      it("replace the channel's stored ones, after the channel", async () => {
+        const { channel, db } = setup();
+        const kept = generateScheduledMessage({ id: 'a' });
+        const stale = generateScheduledMessage({ id: 'stale' });
+        const otherChannels = generateScheduledMessage({ cid: otherCid, id: 'other' });
+        storeInDb(db, [], [kept, stale, otherChannels]);
+        const order: string[] = [];
+        db.upsertChannels.mockImplementation(async () => {
+          order.push('channel');
+        });
+        db.executeSqlBatch.mockImplementation(async () => {
+          order.push('scheduled messages');
+        });
+        vi.spyOn(channel, 'getOrCreate').mockResolvedValue({
+          ...mockChannelQueryResponse,
+          scheduled_messages: [kept],
+        } as never);
+
+        await channel.query();
+        await flush();
+
+        expect(order).toEqual(['channel', 'scheduled messages']);
+        expect(db.upsertScheduledMessages).toHaveBeenCalledWith({
+          execute: false,
+          scheduledMessages: [kept],
+        });
+        expect(db.deleteScheduledMessages).toHaveBeenCalledWith({
+          execute: false,
+          ids: ['stale'],
+        });
+      });
+
+      it('replace those of every queried channel that came with them', async () => {
+        const { client, db } = setup();
+        const kept = generateScheduledMessage({ id: 'a' });
+        const stale = generateScheduledMessage({ id: 'stale' });
+        const ofChannelWithout = generateScheduledMessage({ cid: otherCid, id: 'other' });
+        storeInDb(db, [], [kept, stale, ofChannelWithout]);
+        vi.spyOn(client, 'queryChannels').mockResolvedValue({
+          channels: [
+            { ...mockChannelQueryResponse, scheduled_messages: [kept] },
+            {
+              ...mockChannelQueryResponse,
+              channel: {
+                ...mockChannelQueryResponse.channel,
+                cid: otherCid,
+                id: 'other',
+              },
+            },
+          ],
+          duration: '',
+        } as never);
+
+        await client.queryChannelsAndHydrate({});
+        await flush();
+
+        expect(db.upsertScheduledMessages).toHaveBeenCalledWith({
+          execute: false,
+          scheduledMessages: [kept],
+        });
+        expect(db.deleteScheduledMessages).toHaveBeenCalledWith({
+          execute: false,
+          ids: ['stale'],
+        });
+      });
+
+      it('keep the stored ones when the response leaves them out', async () => {
+        const { channel, db } = setup();
+        storeInDb(db, [], [generateScheduledMessage({ id: 'a' })]);
+        vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
+          mockChannelQueryResponse as never,
+        );
+
+        await channel.query();
+        await flush();
+
+        expect(db.upsertScheduledMessages).not.toHaveBeenCalled();
+        expect(db.deleteScheduledMessages).not.toHaveBeenCalled();
+      });
+    });
   });
 });

@@ -79,6 +79,7 @@ import { NotificationManager } from './notifications';
 import { MessageMarkManager } from './messageMarks';
 import { ReminderManager } from './reminders';
 import { ScheduledMessagePaginatorsManager } from './scheduledMessages';
+import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import type { LocalScheduledMessage } from './scheduledMessages/types';
 import type { AbstractOfflineDB } from './offline-support';
 import { FixedSizeQueueCache } from './utils/FixedSizeQueueCache';
@@ -1494,24 +1495,18 @@ export class StreamChat extends ChatApi {
         isLatestMessagesSet: true,
       });
     }
+    this.offlineDb?.executeQuerySafely(
+      (db) => storeQueriedChannelsScheduledMessages(db, channels ?? []),
+      { method: 'storeQueriedChannelsScheduledMessages' },
+    );
 
     const hydratedChannels = this.hydrateChannels(
       channels,
       stateOptions,
       options,
       headIntervalItemIdsAtRequestByCid,
+      scheduledMessageIdsAtRequestByCid,
     );
-    // Absent from every channel past 100 in total: the lists keep what they hold rather than each
-    // sending a query.
-    for (const { channel, scheduled_messages } of channels ?? []) {
-      if (!channel || !scheduled_messages) continue;
-      this.channelManager
-        .get(channel.cid)
-        ?.hydrateScheduledMessages(
-          scheduled_messages,
-          scheduledMessageIdsAtRequestByCid.get(channel.cid),
-        );
-    }
 
     if (stateOptions.withResponse) {
       return {
@@ -1567,6 +1562,7 @@ export class StreamChat extends ChatApi {
     stateOptions: ChannelStateOptions = {},
     queryChannelsOptions?: ChannelOptions,
     headIntervalItemIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
+    scheduledMessageIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
   ) {
     const { offlineMode = false } = stateOptions;
     const channels: Channel[] = [];
@@ -1625,6 +1621,13 @@ export class StreamChat extends ChatApi {
       // An active channel takes the response's members, read state and pinned messages as well:
       // they are newer than the ones it holds.
       c._initializeState(channelState);
+
+      if (channelState.scheduled_messages) {
+        c.hydrateScheduledMessages(
+          channelState.scheduled_messages,
+          scheduledMessageIdsAtRequestByCid?.get(c.cid),
+        );
+      }
       // from the read state the response brought, as `channel.watch()` does
       if (placedFirstPage) c.messagePaginator.seedUnreadSnapshot();
       // Unless the newest page was placed, which brings the interval up to date, the head interval

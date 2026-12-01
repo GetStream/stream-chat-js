@@ -21,6 +21,7 @@ import type { ScheduledMessageRequestHandlers } from './scheduledMessages/types'
 import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/limits';
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
+import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import {
   channelCanScheduleMessages,
   channelHasReadEvents,
@@ -2167,11 +2168,13 @@ export class Channel extends ChannelApi {
       },
     });
     this.getClient().offlineDb?.executeQuerySafely(
-      (db) =>
-        db.upsertChannels?.({
+      async (db) => {
+        await db.upsertChannels?.({
           channels: [state],
           isLatestMessagesSet: isLatestMessageSet,
-        }),
+        });
+        await storeQueriedChannelsScheduledMessages(db, [state]);
+      },
       { method: 'upsertChannels' },
     );
 
