@@ -256,7 +256,9 @@ export class ScheduledMessageComposition extends WithSubscriptions {
         localMessage.id,
         SCHEDULED_PENDING_WHEN_QUEUED.schedule,
       );
-      if (restorePoint && !queued && composer.compositionIsEmpty) {
+      if (queued) return { error, status: 'failed' };
+
+      if (restorePoint && composer.compositionIsEmpty) {
         composer.restoreSnapshot(restorePoint.snapshot);
         composer.state.next(restorePoint.state);
       }
@@ -317,6 +319,7 @@ export class ScheduledMessageComposition extends WithSubscriptions {
         )
       ) {
         this.composer.clear();
+        return { error, status: 'failed' };
       }
       composer.reportSubmitFailure(
         CORE_NOTIFICATION_TYPE.scheduledMessageUpdateFailed,
