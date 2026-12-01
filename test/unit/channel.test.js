@@ -2553,6 +2553,10 @@ describe('Channel _handleChannelEvent', function () {
 			expect(
 				channel.messagePaginator.unreadStateSnapshot.getLatestValue().lastReadMessageId,
 			).toBe('m1');
+			// m3 and m4 were unread and are gone; m2 stays unread
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
+			).toBe(1);
 		});
 
 		it('leaves the snapshot and the lists alone when nothing reloaded', async () => {
@@ -2607,20 +2611,43 @@ describe('Channel _handleChannelEvent', function () {
 			expect(getOrCreate).toHaveBeenCalledTimes(2);
 		});
 
-		it("flags the channel's threads stale", () => {
+		it("flags the channel's threads stale, except one whose parent was hidden", () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
 			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
-			const makeThread = (threadChannel) => ({
+			const makeThread = (id, threadChannel) => ({
+				id,
 				channel: threadChannel,
 				state: new StateStore({ isStateStale: false }),
 			});
-			const own = makeThread(channel);
-			const other = makeThread(client.channel('messaging', 'other'));
-			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([own, other]);
+			const own = makeThread('m1', channel);
+			const hiddenParent = makeThread('m3', channel);
+			const other = makeThread('o1', client.channel('messaging', 'other'));
+			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([
+				own,
+				hiddenParent,
+				other,
+			]);
 
 			channel._handleChannelEvent(rewoundEvent());
 
 			expect(own.state.getLatestValue().isStateStale).toBe(true);
+			expect(hiddenParent.state.getLatestValue().isStateStale).toBe(false);
 			expect(other.state.getLatestValue().isStateStale).toBe(false);
+		});
+
+		it('leaves the threads alone when the rewind hid no loaded message', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+			const thread = {
+				id: 'm1',
+				channel,
+				state: new StateStore({ isStateStale: false }),
+			};
+			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([thread]);
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(thread.state.getLatestValue().isStateStale).toBe(false);
 		});
 
 		it('deletes the hidden messages from the offline DB', () => {

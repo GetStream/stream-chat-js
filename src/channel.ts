@@ -1934,8 +1934,12 @@ export class Channel extends ChannelApi {
         .catch(() => undefined);
     }
 
+    // Nothing to refresh when the rewind hid no loaded message and the range is known. A thread
+    // whose parent was hidden is left alone: reloading it would ask for a message the server hides.
+    if (removed?.length === 0) return removed;
+    const removedIds = new Set(removed?.map((message) => message.id));
     for (const thread of this.getClient().threads.registeredThreads) {
-      if (thread.channel.cid !== this.cid) continue;
+      if (thread.channel.cid !== this.cid || removedIds.has(thread.id)) continue;
       if (!thread.state.getLatestValue().isStateStale) {
         thread.state.partialNext({ isStateStale: true });
       }
@@ -1949,40 +1953,34 @@ export class Channel extends ChannelApi {
    * (the target message was not loaded), refreshes the read state and the pinned messages, and is
    * queued behind a reload that is running, whose request may predate the rewind. Only once it has
    * reloaded is the channel routed into the lists again, with the refreshed read state, and are the
-   * unread snapshot's IDs cleared when they pointed at a loaded message the reload removed.
+   * loaded messages the reload removed taken out of the unread snapshot (as the local removal does).
    *
    * @internal
    */
-  _reloadAfterRewind(removedLocally: LocalMessage[] | null) {
-    const { firstUnreadMessageId, lastReadMessageId } =
-      this.messagePaginator.unreadStateSnapshot.getLatestValue();
-    // Only when the range was unknown: a local removal has taken the snapshot's IDs out already.
-    const loadedSnapshotIds =
-      removedLocally === null
-        ? [firstUnreadMessageId, lastReadMessageId].filter(
-            (id): id is string => !!id && !!this.messagePaginator.getItem(id),
+  _reloadAfterRewind(
+    removedLocally: LocalMessage[] | null,
+    rewoundAt: TimestampNS | undefined,
+  ) {
+    // Only when the range was unknown (a local removal has updated the snapshot already): the
+    // loaded server-confirmed messages the rewind may have hidden, to tell after the reload which
+    // ones it removed.
+    const candidates =
+      removedLocally === null && rewoundAt != null
+        ? this.messagePaginator.anchoredHeadItems.filter(
+            (message) =>
+              message.status !== 'sending' &&
+              message.status !== 'failed' &&
+              message.type !== 'error' &&
+              message.created_at <= rewoundAt,
           )
         : [];
     runDetached(this.reload({ afterInFlight: true }), {
       context: 'channelRewound',
       onSuccessCallback: (reloaded) => {
         if (!reloaded || this.pendingDisposal) return;
-        const gone = new Set(
-          loadedSnapshotIds.filter((id) => !this.messagePaginator.getItem(id)),
+        this.messagePaginator.forgetRemovedInUnreadSnapshot(
+          candidates.filter((message) => !this.messagePaginator.getItem(message.id)),
         );
-        if (gone.size) {
-          const snapshot = this.messagePaginator.unreadStateSnapshot.getLatestValue();
-          this.messagePaginator.setUnreadSnapshot({
-            firstUnreadMessageId:
-              snapshot.firstUnreadMessageId && gone.has(snapshot.firstUnreadMessageId)
-                ? null
-                : snapshot.firstUnreadMessageId,
-            lastReadMessageId:
-              snapshot.lastReadMessageId && gone.has(snapshot.lastReadMessageId)
-                ? null
-                : snapshot.lastReadMessageId,
-          });
-        }
         this.getClient().channelManager.ingestChannel(this);
       },
     });
@@ -2916,7 +2914,9 @@ export class Channel extends ChannelApi {
         if (event.channel) channel.data = { ...channel.data, ...event.channel };
         const removedLocally = this._applyRewind(event);
         // A reload would watch a channel the member is not watching.
-        if (event.type === 'channel.rewound') this._reloadAfterRewind(removedLocally);
+        if (event.type === 'channel.rewound') {
+          this._reloadAfterRewind(removedLocally, event.rewind?.created_at);
+        }
         break;
       }
       case 'member.added':
