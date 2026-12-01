@@ -8,6 +8,8 @@ import {
 } from '../scheduledMessages/constants';
 import { getCurrentCommand } from './middleware/textComposer/commandUtils';
 import { toScheduledMessagePayload } from '../scheduledMessages/composition';
+import { SCHEDULED_PENDING_WHEN_QUEUED } from '../scheduledMessages/ScheduledMessageStatePolicy';
+import { isQueuedForReplay } from '../offline-support/queueableOperations';
 import { nsToDate } from '../utils/time';
 import {
   resolveMessageById,
@@ -225,10 +227,9 @@ export class ScheduledMessageComposition extends WithSubscriptions {
     let restorePoint: ScheduledSubmitRestorePoint | null = null;
 
     if (!failedScheduledMessage) {
-      restorePoint = {
-        snapshot: composer.getSnapshotKeepingUploads(),
-        state: composer.state.getLatestValue(),
-      };
+      const snapshot = composer.getSnapshotKeepingUploads();
+      composer.attachmentManager.keepUploadResults(snapshot.attachmentManager);
+      restorePoint = { snapshot, state: composer.state.getLatestValue() };
 
       composer.releaseSubmittedComposition();
     }
@@ -250,7 +251,12 @@ export class ScheduledMessageComposition extends WithSubscriptions {
 
       return { scheduledMessage, status: 'scheduled' };
     } catch (error) {
-      if (restorePoint && composer.compositionIsEmpty) {
+      const queued = await isQueuedForReplay(
+        composer.channel.getClient(),
+        localMessage.id,
+        SCHEDULED_PENDING_WHEN_QUEUED.schedule,
+      );
+      if (restorePoint && !queued && composer.compositionIsEmpty) {
         composer.restoreSnapshot(restorePoint.snapshot);
         composer.state.next(restorePoint.state);
       }
@@ -303,6 +309,15 @@ export class ScheduledMessageComposition extends WithSubscriptions {
 
       return { scheduledMessage, status: 'scheduled' };
     } catch (error) {
+      if (
+        await isQueuedForReplay(
+          composer.channel.getClient(),
+          editedScheduledMessage.id,
+          SCHEDULED_PENDING_WHEN_QUEUED.update,
+        )
+      ) {
+        this.composer.clear();
+      }
       composer.reportSubmitFailure(
         CORE_NOTIFICATION_TYPE.scheduledMessageUpdateFailed,
         'Failed to update the scheduled message',

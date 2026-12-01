@@ -9,11 +9,17 @@ import type { EntityStore, EntityStoreChangeBatch } from '../../entityStore/Enti
 import type { StreamChat } from '../../client';
 import type {
   QueryScheduledMessagesRequest,
-  ScheduledMessageResponse,
   ScheduledMessagesFilter,
 } from '../../gen/models';
+import type { LocalScheduledMessage } from '../../scheduledMessages/types';
 import { SCHEDULED_MESSAGE_ACTIVE_STATUSES } from '../../scheduledMessages/constants';
+import { withLocalMetadata } from '../../scheduledMessages/composition';
+import {
+  getQueuedScheduledMessageIds,
+  replaceStoredScheduledMessages,
+} from '../../scheduledMessages/persistence';
 import { generateUUIDv4 } from '../../utils';
+import { chatLoggerSystem } from '../../logger';
 
 export type ScheduledMessagePaginatorOptions = {
   client: StreamChat;
@@ -25,16 +31,16 @@ export type ScheduledMessagePaginatorOptions = {
   /** Generated when omitted. */
   id?: string;
   paginatorOptions?: PaginatorOptions<
-    ScheduledMessageResponse,
+    LocalScheduledMessage,
     QueryScheduledMessagesRequest
   >;
   /** Defaults to `client.scheduledMessageStore`. */
-  store?: EntityStore<ScheduledMessageResponse>;
+  store?: EntityStore<LocalScheduledMessage>;
 };
 
 const SCHEDULED_MESSAGES_PAGE_SIZE = 100;
 
-const getScheduledMessageId = ({ id }: ScheduledMessageResponse) => id;
+const getScheduledMessageId = ({ id }: LocalScheduledMessage) => id;
 
 const compareValues = <TValue extends number | string>(first: TValue, second: TValue) =>
   first < second ? -1 : first > second ? 1 : 0;
@@ -42,25 +48,23 @@ const compareValues = <TValue extends number | string>(first: TValue, second: TV
 // Earliest first. Failed messages need no rule of their own: they failed at their send time, so they
 // precede the pending ones. Ties break on `created_at` then `id`, both stable under edits.
 const defaultScheduledMessagesComparator = (
-  first: ScheduledMessageResponse,
-  second: ScheduledMessageResponse,
+  first: LocalScheduledMessage,
+  second: LocalScheduledMessage,
 ) =>
   compareValues<number>(first.scheduled_at, second.scheduled_at) ||
   compareValues<number>(first.created_at, second.created_at) ||
   compareValues(first.id, second.id);
 
-const isOlderCopy = (
-  incoming: ScheduledMessageResponse,
-  held: ScheduledMessageResponse,
-) => incoming.updated_at < held.updated_at;
+const isOlderCopy = (incoming: LocalScheduledMessage, held: LocalScheduledMessage) =>
+  incoming.updated_at < held.updated_at;
 
 /** The current user's scheduled messages, earliest `scheduled_at` first. */
 export class ScheduledMessagePaginator extends BasePaginator<
-  ScheduledMessageResponse,
+  LocalScheduledMessage,
   QueryScheduledMessagesRequest
 > {
   private readonly client: StreamChat;
-  private readonly store: EntityStore<ScheduledMessageResponse>;
+  private readonly store: EntityStore<LocalScheduledMessage>;
   private readonly _id: string;
   private _filter: ScheduledMessagesFilter;
 
@@ -76,7 +80,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
       {
         initialCursor: ZERO_PAGE_CURSOR,
         createItemIndex: (owner) =>
-          new StoreBackedItemIndex<ScheduledMessageResponse>({
+          new StoreBackedItemIndex<LocalScheduledMessage>({
             getEntityId: getScheduledMessageId,
             holderName: 'scheduled-message-paginator',
             owner: owner as ScheduledMessagePaginator,
@@ -113,7 +117,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
     return this.filter.cid;
   }
 
-  public getItemId(item: ScheduledMessageResponse): string {
+  public getItemId(item: LocalScheduledMessage): string {
     return getScheduledMessageId(item);
   }
 
@@ -138,7 +142,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
     direction,
     queryShape,
   }: PaginationQueryParams<QueryScheduledMessagesRequest>): Promise<
-    PaginationQueryReturnValue<ScheduledMessageResponse>
+    PaginationQueryReturnValue<LocalScheduledMessage>
   > => {
     const cursor = direction === 'tailward' ? this.cursor?.tailward : undefined;
     const request: QueryScheduledMessagesRequest = {
@@ -153,18 +157,18 @@ export class ScheduledMessagePaginator extends BasePaginator<
   };
 
   protected override extractQueryPage(
-    response: PaginationQueryReturnValue<ScheduledMessageResponse>,
+    response: PaginationQueryReturnValue<LocalScheduledMessage>,
   ) {
     return response;
   }
 
-  public filterQueryResults(items: ScheduledMessageResponse[]) {
+  public filterQueryResults(items: LocalScheduledMessage[]) {
     const latestItems = items.map((item) => this.getLatestCopy(item));
 
     return latestItems.filter((item) => this.matchesFilter(item));
   }
 
-  public ingestItem(item: ScheduledMessageResponse): boolean {
+  public ingestItem(item: LocalScheduledMessage): boolean {
     const latest = this.getLatestCopy(item);
 
     // the list already holds this copy and placed it when it was stored (`onEntitiesChanged` places
@@ -174,13 +178,13 @@ export class ScheduledMessagePaginator extends BasePaginator<
     return this.placeItem(latest);
   }
 
-  public updateItem(item: ScheduledMessageResponse): boolean {
+  public updateItem(item: LocalScheduledMessage): boolean {
     if (!this._itemIndex.has(item.id)) return false;
 
     return this.ingestItem(item);
   }
 
-  private getLatestCopy(item: ScheduledMessageResponse) {
+  private getLatestCopy(item: LocalScheduledMessage) {
     const stored = this.store.get(item.id);
     const latest = stored && isOlderCopy(item, stored) ? stored : item;
 
@@ -188,7 +192,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
   }
 
   private filterPageRequestedAt(
-    items: ScheduledMessageResponse[],
+    items: LocalScheduledMessage[],
     itemIdsAtRequest: ReadonlySet<string>,
   ) {
     const removedSinceRequest = (id: string) =>
@@ -199,12 +203,17 @@ export class ScheduledMessagePaginator extends BasePaginator<
   }
 
   /** Places `item` by the list's filter and order: moves it, or takes it out when it no longer matches. */
-  private placeItem(item: ScheduledMessageResponse) {
+  private placeItem(item: LocalScheduledMessage) {
     const changed = super.ingestItem(item);
 
     if (!this.matchesFilter(item)) this._itemIndex.remove(item.id);
 
     return changed;
+  }
+
+  /** Whether a query response without this item means the server no longer has it. */
+  private isServerConfirmedItem(id: string) {
+    return !this.getItem(id)?.localMetadata?.pending;
   }
 
   /** The IDs the list holds. */
@@ -225,7 +234,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
    * snapshot stay. Publishes once.
    */
   public hydrate(
-    scheduledMessages: ScheduledMessageResponse[],
+    scheduledMessages: LocalScheduledMessage[],
     itemIdsAtRequest: ReadonlySet<string> = new Set(),
   ) {
     const snapshot = this.filterPageRequestedAt(scheduledMessages, itemIdsAtRequest);
@@ -240,7 +249,9 @@ export class ScheduledMessagePaginator extends BasePaginator<
       () => {
         // held when the request went out and missing from the response: gone on the server
         itemIdsAtRequest.forEach((id) => {
-          if (!snapshotIds.has(id)) this.removeItem({ id });
+          if (!snapshotIds.has(id) && this.isServerConfirmedItem(id)) {
+            this.removeItem({ id });
+          }
         });
         snapshot.forEach((item) => this.ingestItem(item));
       },
@@ -256,7 +267,11 @@ export class ScheduledMessagePaginator extends BasePaginator<
    * success clears it. Only the first load publishes `isLoading`. A call while one is in flight
    * joins it.
    */
-  reload = (): Promise<void> => {
+  reload = async (): Promise<void> => {
+    if (!this.hasLoadedPage) {
+      await this.toTail();
+      return;
+    }
     if (!this.reloadInFlight) {
       const inFlight = this.reloadFirstPage().finally(() => {
         if (this.reloadInFlight === inFlight) this.reloadInFlight = undefined;
@@ -297,6 +312,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
         this.hydrate(items, itemIdsAtRequest);
       }
       applied = true;
+      this.populateOfflineDbAfterQuery({ items: this.items });
     } finally {
       if (!this.reloadWasSuperseded(generation)) {
         const clearError = applied && this.lastQueryError;
@@ -310,6 +326,73 @@ export class ScheduledMessagePaginator extends BasePaginator<
     }
   };
 
+  override get isOfflineSupportEnabled() {
+    return !!this.client.offlineDb;
+  }
+
+  /**
+   * The stored messages the list matches, up to a page. One whose request waits in the offline queue
+   * is `queued`, and `pending` too when the server does not have it yet. Their channels missing from
+   * state are put there from the offline DB, in no channel list.
+   */
+  override preloadFirstPageFromOfflineDb = async (): Promise<
+    LocalScheduledMessage[] | undefined
+  > => {
+    const { channelManager, offlineDb, userID } = this.client;
+    if (!offlineDb || !userID) return undefined;
+    const wasStateReset = this.makeStateResetWatcher();
+    try {
+      const { cid, status } = this.buildMatchFilters();
+      const [stored, { queued, unsent }] = await Promise.all([
+        offlineDb.getScheduledMessages({ cid, limit: this.pageSize, statuses: status }),
+        getQueuedScheduledMessageIds(offlineDb),
+      ]);
+      if (!stored?.length) return undefined;
+      const cids = [...new Set(stored.map(({ cid }) => cid))].filter(
+        (cid) => !channelManager.get(cid),
+      );
+      if (cids.length) {
+        const channels = await offlineDb.getChannels({ cids, userId: userID });
+        // a channel may have been queried while the DB was read
+        const missing = (channels ?? []).filter(
+          ({ channel }) => channel && !channelManager.get(channel.cid),
+        );
+        if (missing.length && !wasStateReset()) {
+          this.client.hydrateChannels(missing, { offlineMode: true });
+        }
+      }
+      return stored.map((scheduledMessage) =>
+        queued.has(scheduledMessage.id)
+          ? withLocalMetadata(scheduledMessage, {
+              requestState: 'queued',
+              ...(unsent.has(scheduledMessage.id) ? { pending: true } : {}),
+            })
+          : scheduledMessage,
+      );
+    } catch (error) {
+      chatLoggerSystem
+        .getLogger('offline-db')
+        .warn('Reading the stored scheduled messages failed.', { error });
+      return undefined;
+    }
+  };
+
+  /** Replaces the stored messages the list matches with its first page. */
+  override populateOfflineDbAfterQuery = ({
+    items,
+  }: {
+    items: LocalScheduledMessage[] | undefined;
+  }) => {
+    const { offlineDb } = this.client;
+    if (!offlineDb || !items) return undefined;
+    const { cid, status } = this.buildMatchFilters();
+    offlineDb.executeQuerySafely(
+      (db) => replaceStoredScheduledMessages(db, { cid, statuses: status }, items),
+      { method: 'replaceStoredScheduledMessages' },
+    );
+    return undefined;
+  };
+
   /**
    * Replaces the list with `page` as its first page. Messages taken by events since the request went
    * out (held now, not at `itemIdsAtRequest`) stay; the others the page leaves out go. Publishes once.
@@ -320,26 +403,20 @@ export class ScheduledMessagePaginator extends BasePaginator<
     tailward,
   }: {
     itemIdsAtRequest: ReadonlySet<string>;
-    page: ScheduledMessageResponse[];
+    page: LocalScheduledMessage[];
     tailward: string | null | undefined;
   }) {
     const pageIds = new Set(page.map(getScheduledMessageId));
     const takenSinceRequest = this._itemIndex
       .values()
-      .filter(({ id }) => !pageIds.has(id) && !itemIdsAtRequest.has(id));
-    const keptIds = new Set([
-      ...pageIds,
-      ...takenSinceRequest.map(getScheduledMessageId),
-    ]);
-
+      .filter(
+        ({ id }) =>
+          !pageIds.has(id) &&
+          (!itemIdsAtRequest.has(id) || !this.isServerConfirmedItem(id)),
+      );
     this.batch(
       () => {
-        this.setIntervals([]);
-        this.setActiveInterval(undefined);
-        this.clearIntervalViews();
-        this._itemIndex.values().forEach(({ id }) => {
-          if (!keptIds.has(id)) this._itemIndex.remove(id);
-        });
+        this.clearItemStorage();
         this.setItems({
           cursor: tailward
             ? { headward: null, tailward }
@@ -371,7 +448,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
   }
 
   public onEntityRemoved(id: string, item: unknown) {
-    this.removeItem({ id, item: item as ScheduledMessageResponse });
+    this.removeItem({ id, item: item as LocalScheduledMessage });
   }
 
   public flushState() {
