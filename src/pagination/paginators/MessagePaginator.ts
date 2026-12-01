@@ -656,7 +656,8 @@ export class MessagePaginator extends MessageIntervalPaginator {
    * Takes messages that are gone from the channel (a rewind hid them) out of the unread snapshot,
    * and keeps the rest of it: the separator still marks the unread messages that remain. An ID that
    * points at one of them is cleared, and the count loses the ones it counted (newer than
-   * `lastReadAt` and counted as unread). Without a `lastReadAt` the count is left as is.
+   * `lastReadAt` and counted as unread, soft-deleted ones aside, as for the own unread count).
+   * Without a `lastReadAt` the count is left as is.
    */
   forgetRemovedInUnreadSnapshot = (removed: LocalMessage[]) => {
     if (!removed.length) return;
@@ -668,6 +669,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
         ? 0
         : removed.filter(
             (message) =>
+              message.type !== 'deleted' &&
               message.created_at > lastReadAt &&
               this.channel._countMessageAsUnread(message),
           ).length;

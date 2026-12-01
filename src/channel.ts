@@ -1906,7 +1906,7 @@ export class Channel extends ChannelApi {
    * - takes them out of the unread snapshot, keeping the separator for the unread messages left;
    * - takes `last_message_at` from the event's channel, the server's value after the rewind;
    * - flags the channel's threads stale: their replies come from their own paginator, which no
-   *   rewind event reaches. An open thread reloads at once, a closed one when it is opened again.
+   *   rewind event reaches, and the rewind may have hidden some of them. An open thread reloads at once, a closed one when it is opened again.
    *
    * Returns the removed messages, or `null` when the hidden range is unknown: the event carries no
    * rewind, or the target message is not loaded.
@@ -1940,9 +1940,9 @@ export class Channel extends ChannelApi {
         .catch(() => undefined);
     }
 
-    // Nothing to refresh when the rewind hid no loaded message and the range is known. A thread
-    // whose parent was hidden is left alone: reloading it would ask for a message the server hides.
-    if (removed?.length === 0) return removed;
+    // Every rewind, even one that hid no loaded channel message: it can hide thread replies, which
+    // the channel does not hold. A thread whose parent was hidden is left alone: reloading it would
+    // ask for a message the server hides.
     const removedIds = new Set(removed?.map((message) => message.id));
     for (const thread of this.getClient().threads.registeredThreads) {
       if (thread.channel.cid !== this.cid || removedIds.has(thread.id)) continue;

@@ -2715,7 +2715,8 @@ describe('Channel _handleChannelEvent', function () {
 			expect(other.state.getLatestValue().isStateStale).toBe(false);
 		});
 
-		it('leaves the threads alone when the rewind hid no loaded message', () => {
+		it('flags the threads stale when the rewind hid no loaded channel message', () => {
+			// the rewind can still hide thread replies, which the channel does not hold
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
 			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
 			const thread = {
@@ -2727,7 +2728,30 @@ describe('Channel _handleChannelEvent', function () {
 
 			channel._handleChannelEvent(rewoundEvent());
 
-			expect(thread.state.getLatestValue().isStateStale).toBe(false);
+			expect(thread.state.getLatestValue().isStateStale).toBe(true);
+		});
+
+		it('does not count soft-deleted hidden messages out of the unread snapshot', () => {
+			seedLatestWindow(channel, [
+				msg('m1', 1),
+				msg('m2', 2),
+				msg('m3', 3, { type: 'deleted', deleted_at: at(3).toISOString() }),
+				msg('m4', 4),
+			]);
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(1)),
+				lastReadMessageId: 'm1',
+				unreadCount: 2,
+			});
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(new Promise(() => {}));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			// m2 and m4 were the unread ones; only m4 is hidden
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
+			).toBe(1);
 		});
 
 		it('deletes the hidden messages from the offline DB', () => {
