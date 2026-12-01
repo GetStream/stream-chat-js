@@ -806,6 +806,76 @@ describe('MessageComposer scheduled messages', () => {
     });
   });
 
+  describe('offline, with the request queued for replay', () => {
+    /** An offline DB that queues tasks in memory, with the socket down. */
+    const goOffline = (client: StreamChat) => {
+      const offlineDb = new MockOfflineDB({ client });
+      client.setOfflineDBApi(offlineDb);
+      offlineDb.state.partialNext({ initialized: true, userId: user.id });
+      offlineDb.upsertScheduledMessages.mockResolvedValue([]);
+      offlineDb.deleteScheduledMessages.mockResolvedValue([]);
+      const tasks: Array<{ messageId?: string; type: string }> = [];
+      offlineDb.addPendingTask.mockImplementation(async (task) => {
+        tasks.push(task);
+        return async () => undefined;
+      });
+      offlineDb.getPendingTasks.mockImplementation(
+        async ({ messageId }: { messageId?: string } = {}) =>
+          tasks.filter((task) => !messageId || task.messageId === messageId),
+      );
+      client.wsConnection._setStatus({ isHealthy: false });
+      return { offlineDb, tasks };
+    };
+
+    it('keeps a queued schedule out of the composer, as its row holds the message', async () => {
+      const { channel, client, composer } = setup();
+      const { tasks } = goOffline(client);
+      const addError = vi.spyOn(client.notifications, 'addError');
+      composer.textComposer.setText('see you tomorrow');
+      const messageId = composer.id;
+
+      const result = await composer.scheduleMessage(scheduledAt);
+
+      expect(result.status).toBe('failed');
+      expect(tasks).toEqual([
+        expect.objectContaining({ messageId, type: 'schedule-message' }),
+      ]);
+      expect(composer.textComposer.text).toBe('');
+      expect(composer.id).not.toBe(messageId);
+      expect(channel.scheduledMessagesPaginator.items).toEqual([
+        expect.objectContaining({ id: messageId, pending: true }),
+      ]);
+      expect(addError).toHaveBeenCalledTimes(1);
+    });
+
+    it('closes an edit that is queued, leaving it applied to its row', async () => {
+      const { channel, client, composer } = setup();
+      const scheduledMessage = generateScheduledMessage();
+      channel.scheduledMessagesPaginator.hydrate([scheduledMessage]);
+      const { tasks } = goOffline(client);
+      await composer.editScheduledMessage(scheduledMessage);
+      composer.textComposer.setText('edited offline');
+
+      const result = await composer.updateScheduledMessage();
+
+      expect(result.status).toBe('failed');
+      expect(tasks).toEqual([
+        expect.objectContaining({
+          messageId: scheduledMessage.id,
+          type: 'update-scheduled-message',
+        }),
+      ]);
+      expect(composer.editedScheduledMessage).toBeUndefined();
+      expect(composer.textComposer.text).toBe('');
+      expect(channel.scheduledMessagesPaginator.items).toEqual([
+        expect.objectContaining({
+          id: scheduledMessage.id,
+          message: expect.objectContaining({ text: 'edited offline' }),
+        }),
+      ]);
+    });
+  });
+
   describe('edit mode', () => {
     it('does not send a pending scheduled edit as a normal message', async () => {
       const { channel, composer } = setup();
