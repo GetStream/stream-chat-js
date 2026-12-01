@@ -68,6 +68,8 @@ export const getScheduledOperationMessage = <K extends ScheduledMessageOperation
 
 export type ScheduledMessageStatePolicyContext = {
   ingest: (scheduledMessage: LocalScheduledMessage) => void;
+  /** Replaces the copy the lists hold, and lists nothing they no longer hold. */
+  update: (scheduledMessage: LocalScheduledMessage) => void;
   get: (id: string) => LocalScheduledMessage | undefined;
   remove: (id: string) => void;
   /** Mirrors a scheduled message into the offline DB, which deletes one no list shows. */
@@ -192,9 +194,18 @@ export class ScheduledMessageStatePolicy {
       return;
     }
 
-    if (kind === 'schedule' || kind === 'update' || kind === 'sendNow') {
+    if (kind === 'update' || kind === 'sendNow') {
+      // A late response must not bring back a message sent or canceled meanwhile, in a list or in
+      // the offline DB.
+      this.ctx.update(scheduledMessage);
+      const held = this.ctx.get(scheduledMessage.id);
+      if (held) this.ctx.persist(held);
+      return;
+    }
+
+    if (kind === 'schedule') {
       // If the server stored it under another ID, the pending copy would stay listed next to it.
-      if (kind === 'schedule' && optimistic.applied?.id !== scheduledMessage.id) {
+      if (optimistic.applied?.id !== scheduledMessage.id) {
         this.revert(optimistic);
       }
       this.store(scheduledMessage);

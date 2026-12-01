@@ -120,6 +120,7 @@ export class MessageOperations {
     });
     this.scheduledPolicy = new ScheduledMessageStatePolicy({
       ingest: (scheduledMessage) => this.ingestScheduledMessage(scheduledMessage),
+      update: (scheduledMessage) => this.updateListedScheduledMessage(scheduledMessage),
       get: (id) => ctx.channel.getClient().scheduledMessageStore.get(id),
       remove: (id) => ctx.channel.getClient().scheduledMessageStore.remove(id),
       persist: (scheduledMessage) =>
@@ -384,6 +385,12 @@ export class MessageOperations {
     channel.scheduledMessagesPaginator.ingestItem(scheduledMessage);
     client.scheduledMessagePaginators.ingest(scheduledMessage);
     client.scheduledMessageStore.flushSubscribers(scheduledMessage.id);
+  }
+
+  updateListedScheduledMessage(scheduledMessage: ScheduledMessageResponse) {
+    const { channel } = this.ctx;
+    channel.scheduledMessagesPaginator.updateItem(scheduledMessage);
+    channel.getClient().scheduledMessagePaginators.update(scheduledMessage);
   }
 
   private get scheduledRequestHandlers(): ScheduledMessageRequestHandlers {

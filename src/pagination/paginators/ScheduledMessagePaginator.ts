@@ -54,12 +54,16 @@ const defaultScheduledMessagesComparator = (
   compareValues<number>(first.created_at, second.created_at) ||
   compareValues(first.id, second.id);
 
+const isOlderCopy = (incoming: LocalScheduledMessage, held: LocalScheduledMessage) =>
+  incoming.updated_at < held.updated_at;
+
 /** The current user's scheduled messages, earliest `scheduled_at` first. */
 export class ScheduledMessagePaginator extends BasePaginator<
   LocalScheduledMessage,
   QueryScheduledMessagesRequest
 > {
   private readonly client: StreamChat;
+  private readonly store: EntityStore<LocalScheduledMessage>;
   private readonly _id: string;
   private _filter: ScheduledMessagesFilter;
 
@@ -87,6 +91,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
     );
 
     this.client = client;
+    this.store = entityStore;
     this._id = id ?? `scheduled-message-paginator-${generateUUIDv4()}`;
     this._filter = filter;
     this.sortComparator = defaultScheduledMessagesComparator;
@@ -157,15 +162,43 @@ export class ScheduledMessagePaginator extends BasePaginator<
   }
 
   public filterQueryResults(items: LocalScheduledMessage[]) {
-    return items.filter((item) => this.matchesFilter(item));
+    const latestItems = items.map((item) => this.getLatestCopy(item));
+
+    return latestItems.filter((item) => this.matchesFilter(item));
   }
 
   public ingestItem(item: LocalScheduledMessage): boolean {
+    const latest = this.getLatestCopy(item);
+
     // the list already holds this copy and placed it when it was stored (`onEntitiesChanged` places
     // copies other lists store): nothing to place
-    if (this.getItem(item.id) === item) return false;
+    if (this.getItem(latest.id) === latest) return false;
 
-    return this.placeItem(item);
+    return this.placeItem(latest);
+  }
+
+  public updateItem(item: LocalScheduledMessage): boolean {
+    if (!this._itemIndex.has(item.id)) return false;
+
+    return this.ingestItem(item);
+  }
+
+  private getLatestCopy(item: LocalScheduledMessage) {
+    const stored = this.store.get(item.id);
+    const latest = stored && isOlderCopy(item, stored) ? stored : item;
+
+    return latest;
+  }
+
+  private filterPageRequestedAt(
+    items: LocalScheduledMessage[],
+    itemIdsAtRequest: ReadonlySet<string>,
+  ) {
+    const removedSinceRequest = (id: string) =>
+      itemIdsAtRequest.has(id) && !this._itemIndex.has(id);
+    const currentItems = items.filter(({ id }) => !removedSinceRequest(id));
+
+    return this.filterQueryResults(currentItems);
   }
 
   /** Places `item` by the list's filter and order: moves it, or takes it out when it no longer matches. */
@@ -203,7 +236,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
     scheduledMessages: LocalScheduledMessage[],
     itemIdsAtRequest: ReadonlySet<string> = new Set(),
   ) {
-    const snapshot = this.filterQueryResults(scheduledMessages);
+    const snapshot = this.filterPageRequestedAt(scheduledMessages, itemIdsAtRequest);
 
     if (!this.holdsCompleteList) {
       this.replaceWithFirstPage({ itemIdsAtRequest, page: snapshot, tailward: null });
@@ -271,7 +304,7 @@ export class ScheduledMessagePaginator extends BasePaginator<
       if (tailward) {
         this.replaceWithFirstPage({
           itemIdsAtRequest,
-          page: this.filterQueryResults(items),
+          page: this.filterPageRequestedAt(items, itemIdsAtRequest),
           tailward,
         });
       } else {
