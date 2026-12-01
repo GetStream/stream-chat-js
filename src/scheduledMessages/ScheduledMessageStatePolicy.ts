@@ -128,7 +128,7 @@ export class ScheduledMessageStatePolicy {
         }),
         requestState: 'inFlight',
       };
-      this.apply(applied);
+      this.ctx.ingest(applied);
       return { applied, previous };
     }
 
@@ -152,7 +152,7 @@ export class ScheduledMessageStatePolicy {
         requestState: 'inFlight',
         updated_at: nowNs(),
       };
-      this.apply(applied);
+      this.ctx.ingest(applied);
       return { applied, previous };
     }
 
@@ -165,7 +165,7 @@ export class ScheduledMessageStatePolicy {
             ? SCHEDULED_MESSAGE_STATUS.Canceled
             : SCHEDULED_MESSAGE_STATUS.Sending,
       };
-      this.apply(applied);
+      this.ctx.ingest(applied);
       return { applied, previous };
     }
 
@@ -253,7 +253,7 @@ export class ScheduledMessageStatePolicy {
     if (previous) {
       this.store(previous);
     } else {
-      // A pending copy reaches the offline DB only once its request is queued, and the queue
+      // An optimistic copy reaches the offline DB only once its request is queued, and the queue
       // settles a queued schedule itself, so there is no row to delete.
       this.ctx.remove(applied.id);
     }
@@ -263,14 +263,5 @@ export class ScheduledMessageStatePolicy {
   private store(scheduledMessage: LocalScheduledMessage) {
     this.ctx.ingest(scheduledMessage);
     this.ctx.persist(scheduledMessage);
-  }
-
-  /**
-   * Shows an optimistic copy. One the server has goes to the offline DB at once, as edits of
-   * messages do. A pending one waits until its request is queued (see {@link failure}).
-   */
-  private apply(applied: LocalScheduledMessage) {
-    this.ctx.ingest(applied);
-    if (!applied.pending) this.ctx.persist(applied);
   }
 }

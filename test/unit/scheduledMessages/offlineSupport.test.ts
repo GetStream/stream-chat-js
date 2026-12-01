@@ -398,6 +398,45 @@ describe('scheduled messages with offline support', () => {
       ]);
     });
 
+    it.each([
+      ['an edit', 'updateScheduledMessage'],
+      ['a cancel', 'deleteScheduledMessage'],
+      ['a send now', 'sendScheduledMessageNow'],
+    ] as const)('stores %s in flight only once the server answers', async (_, method) => {
+      const { channel, client, db } = setup();
+      const scheduledMessage = generateScheduledMessage({ id: 'sm-5' });
+      channel.scheduledMessagesPaginator.hydrate([scheduledMessage]);
+      client.wsConnection._setStatus({ connectionId: 'online', isHealthy: true });
+      const response = deferred<never>();
+      vi.spyOn(client, method).mockReturnValue(response.promise);
+
+      const operation =
+        method === 'updateScheduledMessage'
+          ? channel.messageOperations.updateScheduledMessage('sm-5', {
+              request: { message: { text: 'edited' } },
+            })
+          : channel.messageOperations[method]('sm-5');
+      await flush();
+
+      expect(
+        listed(channel.scheduledMessagesPaginator)[0]?.requestState ?? 'removed',
+      ).toBe(method === 'deleteScheduledMessage' ? 'removed' : 'inFlight');
+      expect(db.upsertScheduledMessages).not.toHaveBeenCalled();
+      expect(db.deleteScheduledMessages).not.toHaveBeenCalled();
+
+      response.resolve({
+        duration: '',
+        scheduled_message: { ...scheduledMessage, status: 'sending' },
+      } as never);
+      await operation;
+      await flush();
+
+      expect(
+        db.upsertScheduledMessages.mock.calls.length +
+          db.deleteScheduledMessages.mock.calls.length,
+      ).toBeGreaterThan(0);
+    });
+
     describe('whose queued schedule already reached the server', () => {
       // `queueOrRun` runs a request after queueing it, so a schedule can land with its task queued.
       const landedSchedule = (context: ReturnType<typeof setup>, id: string) => {
