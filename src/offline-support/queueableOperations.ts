@@ -1,5 +1,5 @@
 import { chatLoggerSystem } from '../logger';
-import { formatMessage } from '../utils';
+import { formatMessage, runDetached } from '../utils';
 import { isAlreadyExistsError, parseError } from '../errors';
 import type { Channel } from '../channel';
 import type { StreamChat } from '../client';
@@ -59,6 +59,27 @@ const channelOf = (client: StreamChat, task: PendingTask, channel?: Channel): Ch
 };
 
 /**
+ * Takes out the pending copy of a replayed schedule that left no scheduled message behind: the
+ * server rejected it, or sent the message at once. A copy the server's own already replaced stays.
+ * The stored row goes even when no list holds the copy.
+ */
+const withdrawPendingSchedule = (client: StreamChat, id: string | undefined) => {
+  if (!id) return;
+  const held = client.scheduledMessageStore.get(id);
+  if (held && !held.localMetadata?.pending) return;
+
+  client.scheduledMessageStore.remove(id);
+  // Not through `executeQuerySafely`, which skips writes until the DB reports `initialized`: a
+  // replay at startup runs before that, though the DB is already open.
+  const { offlineDb } = client;
+  if (offlineDb) {
+    runDetached(offlineDb.deleteScheduledMessages({ ids: [id] }), {
+      context: 'withdrawPendingSchedule',
+    });
+  }
+};
+
+/**
  * One entry per queueable operation.
  *
  * @internal
@@ -93,6 +114,29 @@ export const QUEUEABLE_OPERATIONS: {
     needsChannel: false,
     logFailureAs: { message: 'Deleting the reaction failed.', method: 'deleteReaction' },
     run: ({ client, task }) => client.deleteReaction(...task.payload),
+  },
+  'delete-scheduled-message': {
+    needsChannel: false,
+    logFailureAs: {
+      message: 'Canceling the scheduled message failed.',
+      method: 'deleteScheduledMessage',
+    },
+    run: ({ client, task }) => client.deleteScheduledMessage(...task.payload),
+  },
+  // A schedule the server accepted is settled by its `scheduled_message.created` event.
+  'schedule-message': {
+    needsChannel: true,
+    logFailureAs: {
+      message: 'Scheduling the message failed.',
+      method: 'scheduleMessage',
+    },
+    onReplay: ({ client, result, task }) => {
+      if (!result?.scheduled_message) withdrawPendingSchedule(client, task.messageId);
+    },
+    onReplayRejected: ({ client, task }) =>
+      withdrawPendingSchedule(client, task.messageId),
+    run: ({ channel, client, task }) =>
+      channelOf(client, task, channel).sendMessage(...task.payload),
   },
   'send-message': {
     needsChannel: true,
@@ -142,10 +186,26 @@ export const QUEUEABLE_OPERATIONS: {
     logFailureAs: { message: 'Sending the reaction failed.', method: 'sendReaction' },
     run: ({ client, task }) => client.sendReaction(...task.payload),
   },
+  'send-scheduled-message-now': {
+    needsChannel: false,
+    logFailureAs: {
+      message: 'Sending the scheduled message now failed.',
+      method: 'sendScheduledMessageNow',
+    },
+    run: ({ client, task }) => client.sendScheduledMessageNow(...task.payload),
+  },
   'update-message': {
     needsChannel: false,
     logFailureAs: { message: 'Updating the message failed.', method: 'updateMessage' },
     run: ({ client, task }) => client.updateMessage(...task.payload),
+  },
+  'update-scheduled-message': {
+    needsChannel: false,
+    logFailureAs: {
+      message: 'Updating the scheduled message failed.',
+      method: 'updateScheduledMessage',
+    },
+    run: ({ client, task }) => client.updateScheduledMessage(...task.payload),
   },
 };
 

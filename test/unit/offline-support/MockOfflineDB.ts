@@ -33,6 +33,9 @@ export class MockOfflineDB extends AbstractOfflineDB {
   getReactions = vi.fn();
   getMessageMarks = vi.fn();
   insertMessageMark = vi.fn();
+  upsertScheduledMessages = vi.fn();
+  getScheduledMessages = vi.fn();
+  deleteScheduledMessages = vi.fn();
   addPendingTask = vi.fn();
   updatePendingTask = vi.fn();
   deletePendingTask = vi.fn();

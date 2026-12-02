@@ -1,7 +1,7 @@
 import type { PaginatorViewState } from '../pagination/PaginatorView';
 import { PaginatorView } from '../pagination/PaginatorView';
-import type { ScheduledMessageResponse } from '../gen/models';
 import type { ScheduledMessagePaginator } from '../pagination/paginators/ScheduledMessagePaginator';
+import type { LocalScheduledMessage } from './types';
 
 /**
  * Which of its paginator's scheduled messages a view shows.
@@ -14,7 +14,7 @@ export type ScheduledMessagesViewScope =
   | { type: 'channel' }
   | { parentId: string; type: 'thread' };
 
-export type ScheduledMessagesViewState = PaginatorViewState<ScheduledMessageResponse>;
+export type ScheduledMessagesViewState = PaginatorViewState<LocalScheduledMessage>;
 
 export type ScheduledMessagesViewOptions = {
   /** The list the messages come from. The view only reads it. */
@@ -26,10 +26,9 @@ export type ScheduledMessagesViewOptions = {
 const getScopePredicate = (scope: ScheduledMessagesViewScope) => {
   switch (scope.type) {
     case 'channel':
-      return ({ message }: ScheduledMessageResponse) => !message.parent_id;
+      return ({ message }: LocalScheduledMessage) => !message.parent_id;
     case 'thread':
-      return ({ message }: ScheduledMessageResponse) =>
-        message.parent_id === scope.parentId;
+      return ({ message }: LocalScheduledMessage) => message.parent_id === scope.parentId;
     default:
       return undefined;
   }
@@ -41,7 +40,7 @@ const getScopePredicate = (scope: ScheduledMessagesViewScope) => {
  * paginator holds both, and each scope is a `PaginatorView` of it rather than a list of
  * its own. `Channel` and `Thread` hold theirs registered while they are.
  */
-export class ScheduledMessagesView extends PaginatorView<ScheduledMessageResponse> {
+export class ScheduledMessagesView extends PaginatorView<LocalScheduledMessage> {
   declare public readonly paginator: ScheduledMessagePaginator;
   public readonly scope: ScheduledMessagesViewScope;
 

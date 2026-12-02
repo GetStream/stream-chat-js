@@ -171,6 +171,37 @@ export const createMessageOperations = (collection: Channel | Thread) => {
           payload: args,
           type: 'delete-reaction',
         }),
+      scheduleMessage: (...args) =>
+        queueOrRunTask(
+          {
+            ...channelTaskData(),
+            messageId: args[0].message.id,
+            payload: args,
+            type: 'schedule-message',
+          },
+          { queue: !!args[0].message.id },
+        ),
+      updateScheduledMessage: (...args) =>
+        queueOrRunTask({
+          ...channelTaskData(),
+          messageId: args[0].id,
+          payload: args,
+          type: 'update-scheduled-message',
+        }),
+      deleteScheduledMessage: (...args) =>
+        queueOrRunTask({
+          ...channelTaskData(),
+          messageId: args[0].id,
+          payload: args,
+          type: 'delete-scheduled-message',
+        }),
+      sendScheduledMessageNow: (...args) =>
+        queueOrRunTask({
+          ...channelTaskData(),
+          messageId: args[0].id,
+          payload: args,
+          type: 'send-scheduled-message-now',
+        }),
     },
   });
 };

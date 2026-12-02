@@ -222,17 +222,35 @@ describe('MessageComposer scheduled messages', () => {
       expect(composer.id).not.toBe(composerId);
     });
 
-    it('does not queue the send in the offline DB', async () => {
-      const { client, composer } = setup();
+    it('schedules through the offline queue as a schedule task', async () => {
+      const { channel, client, composer } = setup();
       const offlineDb = new MockOfflineDB({ client });
       client.setOfflineDBApi(offlineDb);
       const queueTask = vi.spyOn(offlineDb, 'queueTask').mockResolvedValue({} as never);
       mockScheduledSend(client, generateScheduledMessage());
       composer.textComposer.setText('see you tomorrow');
+      const messageId = composer.id;
 
       await composer.scheduleMessage(scheduledAt);
 
-      expect(queueTask).not.toHaveBeenCalled();
+      expect(queueTask).toHaveBeenCalledTimes(1);
+      expect(queueTask.mock.calls[0][0].task).toEqual(
+        expect.objectContaining({
+          channelId: channel.id,
+          channelType: channel.type,
+          messageId,
+          payload: [
+            expect.objectContaining({
+              message: expect.objectContaining({
+                id: messageId,
+                text: 'see you tomorrow',
+              }),
+              scheduled_at: scheduledAt,
+            }),
+          ],
+          type: 'schedule-message',
+        }),
+      );
     });
 
     it('sends parent_id from a thread composer', async () => {
@@ -537,12 +555,16 @@ describe('MessageComposer scheduled messages', () => {
       vi.spyOn(client, 'getAppSettings').mockResolvedValue(appSettings as never);
       const uploadSpy = vi.spyOn(client.uploadManager, 'upload');
       let finishUpload: () => void = () => undefined;
-      vi.spyOn(composer.attachmentManager, 'doUploadRequest').mockImplementation(
-        () =>
-          new Promise((resolve) => {
-            finishUpload = () => resolve({ file: 'https://cdn.example.com/p.png' });
-          }),
-      );
+      let failUpload: (error: Error) => void = () => undefined;
+      const uploadRequest = vi
+        .spyOn(composer.attachmentManager, 'doUploadRequest')
+        .mockImplementation(
+          () =>
+            new Promise((resolve, reject) => {
+              finishUpload = () => resolve({ file: 'https://cdn.example.com/p.png' });
+              failUpload = reject;
+            }),
+        );
       composer.textComposer.setText('photo');
       const uploading = composer.attachmentManager.uploadFile(
         new File([''], 'p.png', { type: 'image/png' }),
@@ -553,26 +575,37 @@ describe('MessageComposer scheduled messages', () => {
       return {
         client,
         composer,
+        failUpload: (error: Error) => failUpload(error),
         finishUpload: () => finishUpload(),
+        uploadRequest,
         uploadSpy,
         uploading,
       };
     };
 
+    /** Waits until the send path has joined the composer's upload. */
+    const joinedBySend = async (uploadSpy: ReturnType<typeof vi.spyOn>) => {
+      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      const [firstCall] = uploadSpy.mock.calls;
+      uploadSpy.mock.calls.forEach(([call]) =>
+        expect(call).toEqual(
+          expect.objectContaining({ id: (firstCall[0] as { id: string }).id }),
+        ),
+      );
+    };
+
     it('joins the composer upload in flight and sends the resolved url', async () => {
-      const { client, composer, finishUpload, uploadSpy, uploading } =
+      const { client, composer, finishUpload, uploadRequest, uploadSpy, uploading } =
         await startComposerUpload();
       const sendSpy = mockScheduledSend(client, generateScheduledMessage());
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
       finishUpload();
       await uploading;
       await scheduling;
 
-      expect(uploadSpy.mock.calls[1][0]).toEqual(
-        expect.objectContaining({ id: uploadSpy.mock.calls[0][0].id }),
-      );
+      expect(uploadRequest).toHaveBeenCalledOnce();
       expect(sentRequest(sendSpy)).toEqual(
         expect.objectContaining({
           message: expect.objectContaining({
@@ -591,7 +624,7 @@ describe('MessageComposer scheduled messages', () => {
       mockScheduledSend(client, scheduledMessage);
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
 
       expect(composer.compositionIsEmpty).toBe(true);
       expect(composer.attachmentManager.attachments).toEqual([]);
@@ -608,7 +641,58 @@ describe('MessageComposer scheduled messages', () => {
       expect(composer.attachmentManager.attachments).toEqual([]);
     });
 
-    it('restores the composition with the interrupted upload failed when scheduling fails', async () => {
+    it('restores the uploaded attachment when scheduling fails after its upload', async () => {
+      const { client, composer, finishUpload, uploadRequest, uploadSpy, uploading } =
+        await startComposerUpload();
+      let rejectSend: (error: Error) => void = () => undefined;
+      const sendSpy = vi.spyOn(client, 'sendMessage').mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            rejectSend = reject;
+          }) as never,
+      );
+
+      const scheduling = composer.scheduleMessage(scheduledAt);
+      await joinedBySend(uploadSpy);
+      finishUpload();
+      await uploading;
+      await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
+      rejectSend(new Error('network'));
+
+      await expect(scheduling).resolves.toEqual({
+        error: expect.any(Error),
+        status: 'failed',
+      });
+      expect(composer.textComposer.text).toBe('photo');
+      expect(composer.attachmentManager.attachments).toEqual([
+        expect.objectContaining({
+          image_url: 'https://cdn.example.com/p.png',
+          localMetadata: expect.objectContaining({ uploadState: 'finished' }),
+        }),
+      ]);
+
+      sendSpy.mockResolvedValue({
+        duration: '',
+        message: { id: 'm-1', text: 'photo' },
+        scheduled_message: generateScheduledMessage(),
+      } as never);
+      await expect(composer.scheduleMessage(scheduledAt)).resolves.toEqual(
+        expect.objectContaining({ status: 'scheduled' }),
+      );
+
+      expect(uploadRequest).toHaveBeenCalledOnce();
+      expect(sentRequest(sendSpy)).toEqual(
+        expect.objectContaining({
+          message: expect.objectContaining({
+            attachments: [
+              expect.objectContaining({ image_url: 'https://cdn.example.com/p.png' }),
+            ],
+          }),
+        }),
+      );
+    });
+
+    it('restores the uploaded attachment even when a snapshot is taken while it uploads', async () => {
       const { client, composer, finishUpload, uploadSpy, uploading } =
         await startComposerUpload();
       let rejectSend: (error: Error) => void = () => undefined;
@@ -620,16 +704,38 @@ describe('MessageComposer scheduled messages', () => {
       );
 
       const scheduling = composer.scheduleMessage(scheduledAt);
-      await vi.waitFor(() => expect(uploadSpy).toHaveBeenCalledTimes(2));
+      await joinedBySend(uploadSpy);
+      // A command typed meanwhile captures a snapshot of the now empty composer.
+      composer.captureSnapshot();
       finishUpload();
       await uploading;
       await vi.waitFor(() => expect(sendSpy).toHaveBeenCalled());
       rejectSend(new Error('network'));
+      await scheduling;
+
+      expect(composer.attachmentManager.attachments).toEqual([
+        expect.objectContaining({
+          image_url: 'https://cdn.example.com/p.png',
+          localMetadata: expect.objectContaining({ uploadState: 'finished' }),
+        }),
+      ]);
+    });
+
+    it('restores an attachment whose upload failed as failed', async () => {
+      const { client, composer, failUpload, uploadSpy, uploading } =
+        await startComposerUpload();
+      const sendSpy = vi.spyOn(client, 'sendMessage');
+
+      const scheduling = composer.scheduleMessage(scheduledAt);
+      await joinedBySend(uploadSpy);
+      failUpload(new Error('upload failed'));
+      await uploading;
 
       await expect(scheduling).resolves.toEqual({
         error: expect.any(Error),
         status: 'failed',
       });
+      expect(sendSpy).not.toHaveBeenCalled();
       expect(composer.textComposer.text).toBe('photo');
       expect(composer.attachmentManager.attachments).toEqual([
         expect.objectContaining({
@@ -697,6 +803,81 @@ describe('MessageComposer scheduled messages', () => {
       } as never);
 
       expect(composer.scheduleBlockReason).toBeUndefined();
+    });
+  });
+
+  describe('offline, with the request queued for replay', () => {
+    /** An offline DB that queues tasks in memory, with the socket down. */
+    const goOffline = (client: StreamChat) => {
+      const offlineDb = new MockOfflineDB({ client });
+      client.setOfflineDBApi(offlineDb);
+      offlineDb.state.partialNext({ initialized: true, userId: user.id });
+      offlineDb.upsertScheduledMessages.mockResolvedValue([]);
+      offlineDb.deleteScheduledMessages.mockResolvedValue([]);
+      const tasks: Array<{ messageId?: string; type: string }> = [];
+      offlineDb.addPendingTask.mockImplementation(async (task) => {
+        tasks.push(task);
+        return async () => undefined;
+      });
+      offlineDb.getPendingTasks.mockImplementation(
+        async ({ messageId }: { messageId?: string } = {}) =>
+          tasks.filter((task) => !messageId || task.messageId === messageId),
+      );
+      client.wsConnection._setStatus({ isHealthy: false });
+      return { offlineDb, tasks };
+    };
+
+    it('keeps a queued schedule out of the composer, as its row holds the message', async () => {
+      const { channel, client, composer } = setup();
+      const { tasks } = goOffline(client);
+      const addError = vi.spyOn(client.notifications, 'addError');
+      composer.textComposer.setText('see you tomorrow');
+      const messageId = composer.id;
+
+      const result = await composer.scheduleMessage(scheduledAt);
+
+      expect(result.status).toBe('failed');
+      expect(tasks).toEqual([
+        expect.objectContaining({ messageId, type: 'schedule-message' }),
+      ]);
+      expect(composer.textComposer.text).toBe('');
+      expect(composer.id).not.toBe(messageId);
+      expect(channel.scheduledMessagesPaginator.items).toEqual([
+        expect.objectContaining({
+          id: messageId,
+          localMetadata: expect.objectContaining({ pending: true }),
+        }),
+      ]);
+      expect(addError).not.toHaveBeenCalled();
+    });
+
+    it('closes an edit that is queued, leaving it applied to its row', async () => {
+      const { channel, client, composer } = setup();
+      const scheduledMessage = generateScheduledMessage();
+      channel.scheduledMessagesPaginator.hydrate([scheduledMessage]);
+      const { tasks } = goOffline(client);
+      const addError = vi.spyOn(client.notifications, 'addError');
+      await composer.editScheduledMessage(scheduledMessage);
+      composer.textComposer.setText('edited offline');
+
+      const result = await composer.updateScheduledMessage();
+
+      expect(result.status).toBe('failed');
+      expect(tasks).toEqual([
+        expect.objectContaining({
+          messageId: scheduledMessage.id,
+          type: 'update-scheduled-message',
+        }),
+      ]);
+      expect(composer.editedScheduledMessage).toBeUndefined();
+      expect(composer.textComposer.text).toBe('');
+      expect(channel.scheduledMessagesPaginator.items).toEqual([
+        expect.objectContaining({
+          id: scheduledMessage.id,
+          message: expect.objectContaining({ text: 'edited offline' }),
+        }),
+      ]);
+      expect(addError).not.toHaveBeenCalled();
     });
   });
 
@@ -810,7 +991,7 @@ describe('MessageComposer scheduled messages', () => {
     });
 
     it('sends the whole message on update without server-only fields', async () => {
-      const { client, composer } = setup();
+      const { channel, client, composer } = setup();
       const pinExpires = msToNs(Date.UTC(2030, 1, 1));
       const scheduledMessage = generateScheduledMessage({
         message: {
@@ -831,6 +1012,7 @@ describe('MessageComposer scheduled messages', () => {
         updated_at: msToNs(Date.UTC(2026, 9, 16)),
       });
       const updateSpy = mockScheduledUpdate(client, updated);
+      channel.scheduledMessagesPaginator.ingestItem(scheduledMessage);
       await composer.editScheduledMessage(scheduledMessage);
       composer.textComposer.setText('see you the day after');
 

@@ -125,6 +125,8 @@ export class AttachmentManager {
     attachmentsById: Record<string, LocalAttachment>;
     attachments: LocalAttachment[];
   };
+  /** The uploads the latest {@link keepUploadResults} kept, with what each finished as. */
+  private keptUploads = new Map<string, LocalAttachment | undefined>();
 
   constructor({ composer, message }: AttachmentManagerOptions) {
     this.composer = composer;
@@ -302,7 +304,7 @@ export class AttachmentManager {
     return toFailedUpload(attachment);
   };
 
-  private failUntrackedUpload = (attachment: LocalAttachment) => {
+  private resolveUntrackedUpload = (attachment: LocalAttachment) => {
     if (
       !isUploading(attachment) ||
       this.client.uploadManager.getUpload(attachment.localMetadata.id)
@@ -310,7 +312,9 @@ export class AttachmentManager {
       return attachment;
     }
 
-    return toFailedUpload(attachment);
+    return (
+      this.keptUploads.get(attachment.localMetadata.id) ?? toFailedUpload(attachment)
+    );
   };
 
   initState = ({ message }: { message?: DraftMessage | LocalMessage } = {}) => {
@@ -339,9 +343,23 @@ export class AttachmentManager {
   getSnapshotKeepingUploads = (): AttachmentManagerSnapshot =>
     this.state.getLatestValue();
 
+  /**
+   * Keeps the results of the uploads still running in `snapshot`, so {@link restoreSnapshot} restores
+   * them as they finished instead of as failed.
+   *
+   * @internal
+   */
+  keepUploadResults = (snapshot: AttachmentManagerSnapshot) => {
+    this.keptUploads = new Map(
+      snapshot.attachments
+        .filter(isUploading)
+        .map(({ localMetadata }) => [localMetadata.id, undefined]),
+    );
+  };
+
   restoreSnapshot = (snapshot: AttachmentManagerSnapshot) => {
     this.cancelAttachmentUploads(this.attachments);
-    this.state.next(mapSnapshotAttachments(snapshot, this.failUntrackedUpload));
+    this.state.next(mapSnapshotAttachments(snapshot, this.resolveUntrackedUpload));
   };
 
   setAttachments = (attachments: LocalAttachment[]) => {
@@ -784,6 +802,9 @@ export class AttachmentManager {
       this.removeAttachments([attachment.localMetadata.id]);
       return attachment;
     }
+
+    const { id } = attachment.localMetadata;
+    if (this.keptUploads.has(id)) this.keptUploads.set(id, attachment);
 
     this.updateAttachment(attachment);
     return attachment;

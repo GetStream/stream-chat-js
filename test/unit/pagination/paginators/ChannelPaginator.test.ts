@@ -2987,7 +2987,7 @@ describe('ChannelPaginator', () => {
       expect(paginator.items!.map((channel) => channel.id)).toEqual(['c1', 'c2', 'c4']);
     });
 
-    it('leaves pagination open, so the next page finds the end of the list itself', async () => {
+    it('leaves pagination open when the last recovery page comes back full, so the next page finds the end itself', async () => {
       const { paginator, queryChannels } = await setup();
       // the list is loaded to its end: the next page came back empty
       await paginator.toTail();
@@ -3029,6 +3029,60 @@ describe('ChannelPaginator', () => {
         'c5',
         'c6',
       ]);
+    });
+
+    describe('a list shorter than a page', () => {
+      const setupShortList = async ({ pageSize }: { pageSize: number }) => {
+        const serverChannels = [
+          channelResponse('c1', '2024-01-03T00:00:00.000Z'),
+          channelResponse('c2', '2024-01-02T00:00:00.000Z'),
+          channelResponse('c3', '2024-01-01T00:00:00.000Z'),
+        ];
+        const queryChannels = vi
+          .spyOn(client, 'queryChannels')
+          .mockImplementation(async (options) => {
+            const offset = options?.offset ?? 0;
+            return {
+              channels: serverChannels.slice(
+                offset,
+                offset + (options?.limit ?? pageSize),
+              ),
+              duration: '0ms',
+            } as never;
+          });
+        const paginator = new ChannelPaginator({
+          client,
+          filters: {},
+          sort: [{ field: 'updated_at', direction: -1 }],
+          paginatorOptions: { pageSize },
+        });
+        while (paginator.hasMoreTail) await paginator.toTail();
+        return { paginator, queryChannels };
+      };
+
+      it('keeps hasMoreTail false when the recovery reaches the end of the list', async () => {
+        const { paginator, queryChannels } = await setupShortList({ pageSize: 10 });
+        expect(paginator.items).toHaveLength(3);
+        expect(paginator.hasMoreTail).toBe(false);
+        queryChannels.mockClear();
+
+        await paginator.recoverLoadedItems();
+
+        expect(queryChannels).toHaveBeenCalledTimes(1);
+        expect(paginator.items!.map((channel) => channel.id)).toEqual(['c1', 'c2', 'c3']);
+        expect(paginator.hasMoreTail).toBe(false);
+      });
+
+      it('sets hasMoreTail true when the recovery page comes back full', async () => {
+        // the first page is full, so only the empty second page told the list it ended
+        const { paginator } = await setupShortList({ pageSize: 3 });
+        expect(paginator.items).toHaveLength(3);
+        expect(paginator.hasMoreTail).toBe(false);
+
+        await paginator.recoverLoadedItems();
+
+        expect(paginator.hasMoreTail).toBe(true);
+      });
     });
 
     it('shows the first page in its new order before the later pages arrive', async () => {

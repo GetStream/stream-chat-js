@@ -22,6 +22,7 @@ import type { ScheduledMessageRequestHandlers } from './scheduledMessages/types'
 import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/limits';
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
+import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import {
   channelCanScheduleMessages,
   channelHasReadEvents,
@@ -2208,11 +2209,13 @@ export class Channel extends ChannelApi {
       },
     });
     this.getClient().offlineDb?.executeQuerySafely(
-      (db) =>
-        db.upsertChannels?.({
+      async (db) => {
+        await db.upsertChannels?.({
           channels: [state],
           isLatestMessagesSet: isLatestMessageSet,
-        }),
+        });
+        await storeQueriedChannelsScheduledMessages(db, [state]);
+      },
       { method: 'upsertChannels' },
     );
 
@@ -2990,12 +2993,17 @@ export class Channel extends ChannelApi {
       case 'scheduled_message.created':
       case 'scheduled_message.deleted':
       case 'scheduled_message.failed':
-      case 'scheduled_message.sent':
-      case 'scheduled_message.updated': {
+      case 'scheduled_message.sent': {
         // the registered lists hear it from `client.scheduledMessagePaginators`
         const scheduledMessage = getScheduledMessageFromEvent(event);
         if (scheduledMessage)
           this.scheduledMessagesPaginator.ingestItem(scheduledMessage);
+        break;
+      }
+      case 'scheduled_message.updated': {
+        const scheduledMessage = getScheduledMessageFromEvent(event);
+        if (scheduledMessage)
+          this.scheduledMessagesPaginator.updateItem(scheduledMessage);
         break;
       }
       default:
