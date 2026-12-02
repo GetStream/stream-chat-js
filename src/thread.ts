@@ -130,6 +130,8 @@ export class Thread extends WithSubscriptions {
   private client: StreamChat;
   private failedRepliesMap: Map<string, LocalMessage> = new Map();
   private _activeRefCount = 0;
+  /** Set by a rewind during a reload, whose response may predate it: stale again after it. */
+  private _rewoundDuringReload = false;
 
   constructor({
     client,
@@ -402,6 +404,10 @@ export class Thread extends WithSubscriptions {
       throw error;
     } finally {
       this.state.partialNext({ isLoading: false });
+      if (this._rewoundDuringReload) {
+        this._rewoundDuringReload = false;
+        this.state.partialNext({ isStateStale: true });
+      }
     }
   };
 
@@ -560,7 +566,8 @@ export class Thread extends WithSubscriptions {
   ) => {
     const { channel, cid, rewind } = event;
     if (!rewind || cid !== this.channel.cid) return;
-    const { isStateStale, parentHiddenAt, parentMessage } = this.state.getLatestValue();
+    const { isLoading, isStateStale, parentHiddenAt, parentMessage } =
+      this.state.getLatestValue();
     if (parentHiddenAt !== null) return;
     const after = channel?.last_message_at;
     const isNewerThanKept = (at: TimestampNS | null) =>
@@ -571,6 +578,11 @@ export class Thread extends WithSubscriptions {
       parentMessage.created_at <= rewind.created_at
     ) {
       this.state.partialNext({ parentHiddenAt: rewind.created_at });
+      return;
+    }
+    // The running reload's response may predate the rewind and clears the stale flag.
+    if (isLoading) {
+      this._rewoundDuringReload = true;
       return;
     }
     if (isStateStale || !isNewerThanKept(this.messagePaginator.latestMessageAt)) return;

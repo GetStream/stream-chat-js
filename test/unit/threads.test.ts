@@ -1870,6 +1870,64 @@ describe('Threads 2.0', () => {
 
           expect(stub.called).toBe(false);
         });
+
+        describe('during a reload', () => {
+          const reloadInFlight = (thread: Thread) => {
+            let respond: () => void = () => {};
+            sinon.stub(client, 'getThread').returns(
+              new Promise((resolve) => {
+                respond = () =>
+                  resolve(
+                    createGetThreadResponse({
+                      parentMessageOverrides: { id: thread.id, created_at: at(1) },
+                    }) as never,
+                  );
+              }) as never,
+            );
+            const reloading = thread.reload();
+            return async () => {
+              respond();
+              await reloading;
+            };
+          };
+
+          it('flags the thread stale again after a reload the rewind landed during', async () => {
+            const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+            register(thread);
+            thread.state.partialNext({ isStateStale: true });
+            const finishReload = reloadInFlight(thread);
+
+            client.dispatchEvent(rewoundEvent('channel.rewound'));
+            await finishReload();
+
+            expect(isStale(thread)).toBe(true);
+          });
+
+          it('leaves the thread fresh after a reload no rewind landed during', async () => {
+            const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+            register(thread);
+            thread.state.partialNext({ isStateStale: true });
+            const finishReload = reloadInFlight(thread);
+
+            await finishReload();
+
+            expect(isStale(thread)).toBe(false);
+          });
+        });
+
+        it('leaves the threads of other channels', () => {
+          const otherId = uuidv4();
+          const thread = threadWith({
+            parentAt: 1,
+            lastReplyAt: 3,
+            channelOverrides: { id: otherId, cid: `${channelResponse.type}:${otherId}` },
+          });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(isStale(thread)).toBe(false);
+        });
       });
 
       describe('channel watch status', () => {

@@ -232,7 +232,7 @@ export class Channel extends ChannelApi {
   /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
   /** Set by a rewind during a reload, whose request may predate it: reload once more after it. */
-  private _reloadAgain = false;
+  private _rewoundDuringReload = false;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1735,9 +1735,10 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
-      if (this._reloadAgain) {
-        this._reloadAgain = false;
-        if (!this.pendingDisposal) runDetached(this.reload(), { context: 'reloadAgain' });
+      if (this._rewoundDuringReload) {
+        this._rewoundDuringReload = false;
+        if (!this.pendingDisposal)
+          runDetached(this.reload(), { context: 'rewoundDuringReload' });
       }
     }
   }
@@ -2820,7 +2821,7 @@ export class Channel extends ChannelApi {
         }
         if (this._reloading) {
           // the running reload's request may predate the rewind and bring hidden messages back
-          this._reloadAgain = true;
+          this._rewoundDuringReload = true;
         } else if (removedFromHead) {
           // the newest loaded messages lost some, so the list may be short or empty
           runDetached(this.reload(), { context: 'channelRewound' });
