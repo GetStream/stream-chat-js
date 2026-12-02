@@ -17,7 +17,6 @@ import type {
   MessageResponse,
   OwnUserResponse,
   ThreadStateResponse,
-  TimestampNS,
 } from './types';
 import { WithSubscriptions } from './utils/WithSubscriptions';
 
@@ -339,25 +338,23 @@ export class ThreadManager extends WithSubscriptions {
             ),
           ),
       ),
-      // A rewind hides replies by `created_at` too, so a thread with a reply newer than the channel's
-      // `last_message_at` after it may have lost some: it reloads when shown. A thread whose parent
-      // was hidden is left alone, since the server hides that message.
+      // A thread whose parent the rewind hid no longer exists on the server, so it leaves the list.
       ...(['channel.rewound', 'notification.channel_rewound'] as const).map((eventType) =>
-        this.client.on(eventType, ({ channel, cid, rewind }) => {
-          if (!rewind) return;
-          const after = channel?.last_message_at;
-          const isNewerThanKept = (at: TimestampNS | null) =>
-            at !== null && (after == null || at > after);
-          this.threadStore.values().forEach((thread) => {
-            const { isStateStale, parentMessage } = thread.state.getLatestValue();
-            if (thread.channel.cid !== cid || isStateStale) return;
-            const isParentHidden =
-              isNewerThanKept(parentMessage.created_at) &&
-              parentMessage.created_at <= rewind.created_at;
-            if (isParentHidden) return;
-            if (!isNewerThanKept(thread.messagePaginator.latestMessageAt)) return;
-            thread.state.partialNext({ isStateStale: true });
-          });
+        this.client.on(eventType, (event) => {
+          const threads = this.threadStore
+            .values()
+            .filter((thread) => thread.channel.cid === event.cid);
+          threads.forEach((thread) => thread.handleChannelRewound(event));
+          const hidden = threads.filter(
+            ({ id, state }) =>
+              state.getLatestValue().parentHiddenAt !== null &&
+              this.paginator.getItem(id),
+          );
+          if (!hidden.length) return;
+          this.paginator.batch(
+            () => hidden.forEach(({ id }) => this.paginator.removeItem({ id })),
+            { coalesce: true },
+          );
         }),
       ),
       // A user's replies can be in any thread, so the user events are the exception.
