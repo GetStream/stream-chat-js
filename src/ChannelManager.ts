@@ -3,7 +3,6 @@ import { WithSubscriptions } from './utils/WithSubscriptions';
 import type {
   ChannelInput,
   ChannelStateResponseFields,
-  Event,
   EventType,
   TimestampNS,
 } from './types';
@@ -21,7 +20,12 @@ import type {
 import { filterConstrainsField } from './pagination/filterCompiler';
 import { Channel } from './channel';
 import { ChannelWatchStatus } from './channel_state';
-import { generateChannelTempId, getMemberUserId, runDetached } from './utils';
+import {
+  generateChannelTempId,
+  getMemberUserId,
+  isDeletionBeforeTruncation,
+  runDetached,
+} from './utils';
 import { EntityStore } from './entityStore/EntityStore';
 import { chatLoggerSystem } from './logger';
 
@@ -180,7 +184,13 @@ function routeToPaginators(channelManager: ChannelManager, channel: Channel) {
 }
 
 const channelDeletedHandler: LabeledEventHandler<EventHandlerContext> = {
-  handle: removeItem,
+  handle: (context) => {
+    const { channel } = context.event;
+    const deletedAt = channel && 'deleted_at' in channel ? channel.deleted_at : undefined;
+    const cid = getCidFromEvent(context.event);
+    if (cid && context.ctx.channelManager.isStaleDeletion(cid, deletedAt)) return;
+    return removeItem(context);
+  },
   id: 'ChannelManager:default-handler:channel.deleted',
 };
 
@@ -389,11 +399,6 @@ export class ChannelManager extends WithSubscriptions {
    * so they are disconnected at logout ({@link ChannelManager.clearChannels}).
    */
   private readonly supersededChannels = new Set<Channel>();
-  /**
-   * The `deleted_at` of each deletion this client made with `channel.delete()`, by cid: what
-   * {@link isStaleDeletionEvent} tells that deletion's own event apart by.
-   */
-  private readonly locallyDeletedChannels = new Map<string, TimestampNS>();
   /**
    * The `filterQueryResults` each registered paginator had before `wrapPaginatorFiltering` wrapped
    * it. Keys mark paginators already wrapped, values are restored on removal. Weakly keyed.
@@ -688,36 +693,16 @@ export class ChannelManager extends WithSubscriptions {
   }
 
   /**
-   * Records that `channel.delete()` deleted the channel stored under `cid` at `deletedAt`, the
-   * response's `channel.deleted_at` (see {@link isStaleDeletionEvent}).
+   * Whether a deletion of `cid` at `deletedAt` (a `channel.deleted` /
+   * `notification.channel_deleted`) is of an earlier channel than the stored instance's, one the
+   * channel was created again after (see {@link isDeletionBeforeTruncation}): a late event. The SDK
+   * does not apply it, so the instance is not disposed or dropped from the lists. Listeners still
+   * get the event.
    *
    * @internal
    */
-  recordLocalDeletion(cid: string, deletedAt: TimestampNS | undefined) {
-    if (deletedAt != null) this.locallyDeletedChannels.set(cid, deletedAt);
-  }
-
-  /**
-   * Whether `event` reports a deletion `channel.delete()` applied already (same `deleted_at`),
-   * arriving after another instance took the cid (the channel created again): applying it would
-   * dispose that instance and drop it from the lists. Any deletion event for the cid consumes the
-   * recorded deletion, stale or not.
-   *
-   * @internal
-   */
-  isStaleDeletionEvent(event: Event) {
-    if (
-      event.type !== 'channel.deleted' &&
-      event.type !== 'notification.channel_deleted'
-    ) {
-      return false;
-    }
-    const { cid } = event;
-    if (!cid) return false;
-    const recorded = this.locallyDeletedChannels.get(cid);
-    if (recorded == null) return false;
-    this.locallyDeletedChannels.delete(cid);
-    return recorded === event.channel?.deleted_at && !!this.get(cid);
+  isStaleDeletion(cid: string, deletedAt: TimestampNS | undefined) {
+    return isDeletionBeforeTruncation(deletedAt, this.get(cid)?.data?.truncated_at);
   }
 
   /**
@@ -727,7 +712,6 @@ export class ChannelManager extends WithSubscriptions {
    * @internal
    */
   clearChannels() {
-    this.locallyDeletedChannels.clear();
     this.channelStore.clear();
     this.supersededChannels.forEach((channel) => channel.disconnect());
     this.supersededChannels.clear();

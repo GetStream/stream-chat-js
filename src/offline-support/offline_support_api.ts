@@ -28,6 +28,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   channelTracksReadLocally,
   formatMessage,
+  isDeletionBeforeTruncation,
   isThreadOnlyReply,
   runDetached,
 } from '../utils';
@@ -1049,6 +1050,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
         type === 'notification.removed_from_channel') &&
       event.channel
     ) {
+      if (
+        type !== 'notification.removed_from_channel' &&
+        (await this.isStaleDeletion(event))
+      ) {
+        return [];
+      }
       return await this.deleteChannel({ cid: event.channel.cid, execute });
     }
 
@@ -1057,6 +1064,29 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     return [];
+  };
+
+  /**
+   * Whether a deletion event is a late one, of a deletion the channel was created again after (see
+   * `isDeletionBeforeTruncation`), as a sync replays it: its rows are the new channel's. Reads the
+   * stored instance's `truncated_at`, or the DB's when no instance has loaded the channel.
+   */
+  private isStaleDeletion = async (
+    event: EventPayload<'channel.deleted' | 'notification.channel_deleted'>,
+  ) => {
+    const deletedAt = event.channel?.deleted_at;
+    const cid = event.channel?.cid;
+    if (deletedAt == null || !cid) return false;
+    const loaded = this.client.channelManager.get(cid)?.data;
+    if (loaded) return isDeletionBeforeTruncation(deletedAt, loaded.truncated_at);
+    const { userId } = this.state.getLatestValue();
+    if (!userId) return false;
+    try {
+      const stored = await this.getChannels({ cids: [cid], userId });
+      return isDeletionBeforeTruncation(deletedAt, stored?.[0]?.channel?.truncated_at);
+    } catch {
+      return false;
+    }
   };
 
   /**

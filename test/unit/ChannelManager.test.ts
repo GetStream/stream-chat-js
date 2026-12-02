@@ -1293,6 +1293,29 @@ describe('ChannelManager', () => {
       });
     });
 
+    it('keeps a channel created again after the deletion (a late event)', async () => {
+      const cid = 'messaging:again';
+      const deletedAt = asTimestampNS(1_700_000_000_000_000_000);
+      const ch = makeChannel(cid);
+      // a soft delete truncates the channel at `deleted_at`, and re-creating it keeps that
+      ch.data = { ...ch.data, truncated_at: deletedAt };
+      const p = new ChannelPaginator({ client });
+      const r = vi.spyOn(p, 'removeItem');
+
+      const channelManager = useClientManager({ paginators: [p] });
+      client.channelManager.getOrCreateChannel(cid, () => ch);
+      channelManager.registerSubscriptions();
+      client.dispatchEvent({
+        type: eventType,
+        cid,
+        channel: { cid, deleted_at: deletedAt } as ChannelResponse,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(r).not.toHaveBeenCalled();
+      expect(client.channelManager.get(cid)).toBe(ch);
+    });
+
     it('is a no-op when cid is missing', async () => {
       const channelManager = useClientManager();
       const p = new ChannelPaginator({ client });

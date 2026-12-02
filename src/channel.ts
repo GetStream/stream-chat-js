@@ -2348,13 +2348,12 @@ export class Channel extends ChannelApi {
    * ({@link pendingDisposal}, so it can't be queried again) and dropped from the channel store,
    * every list and the offline DB, as `channel.deleted` would do. So a channel asked for by the same
    * members or ID afterwards is a fresh instance from {@link StreamChat.channel}, even when that event
-   * never arrives or arrives late.
+   * never arrives or arrives late (see `ChannelManager.isStaleDeletion`).
    */
   override async delete(...args: Parameters<ChannelApi['delete']>) {
     const response = await super.delete(...args);
     const client = this.getClient();
     const { cid } = this;
-    client.channelManager.recordLocalDeletion(cid, response.channel?.deleted_at);
     client.state.deleteAllChannelReference(cid);
     this.disconnect();
     // also the stored instance when it is another one (this one was superseded): the cid is gone

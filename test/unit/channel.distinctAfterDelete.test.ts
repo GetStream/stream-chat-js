@@ -48,9 +48,12 @@ describe('distinct channel asked for again after it was deleted', () => {
   let tracked: Channel | undefined;
   let idDuringDistinctRequest: string | undefined;
 
-  const response = (messages: ReturnType<typeof generateMsg>[] = []) =>
+  const response = (
+    messages: ReturnType<typeof generateMsg>[] = [],
+    truncated_at?: number,
+  ) =>
     generateChannel({
-      channel: { id: distinctId, type: 'messaging' },
+      channel: { id: distinctId, truncated_at, type: 'messaging' },
       members: members.map((id) => generateMember({ user: generateUser({ id }) })),
       messages,
     });
@@ -77,11 +80,11 @@ describe('distinct channel asked for again after it was deleted', () => {
       const byId = url.includes(`/channels/messaging/${distinctId}/`);
       if (byId && deleted) throw apiError(byIdError);
       if (!byId) idDuringDistinctRequest = tracked?.id;
-      // A channel created again starts empty.
+      // A channel created again starts empty, truncated at the deletion.
       return {
-        data: response(
-          deleted ? [] : [generateMsg({ id: 'old', text: 'before the delete' })],
-        ),
+        data: deleted
+          ? response([], deletedAt)
+          : response([generateMsg({ id: 'old', text: 'before the delete' })]),
         status: 201,
       };
     });
@@ -317,48 +320,68 @@ describe('distinct channel asked for again after it was deleted', () => {
     });
 
     describe("and the deletion's event arrives late", () => {
-      it('leaves the instance created again since alone', async () => {
-        const first = client.channel('messaging', 'general');
+      /** Deleted with `channel.delete()`, then created again by the same members. */
+      const createAgain = async () => {
+        const first = await createFromMembers();
         await first.delete();
-        const fresh = client.channel('messaging', 'general');
+        deleted = true;
+        const again = client.channel('messaging', { members });
+        await again.create();
+        return again;
+      };
 
-        client.dispatchEvent(deletionEvent('messaging:general', deletedAt));
+      it('leaves the instance created again alone, telling listeners still', async () => {
+        const again = await createAgain();
+        const clientListener = vi.fn();
+        const channelListener = vi.fn();
+        client.on('channel.deleted', clientListener);
+        again.on('channel.deleted', channelListener);
+        const executeQuerySafely = vi.fn();
+        client.offlineDb = { executeQuerySafely } as never;
 
-        expect(fresh.pendingDisposal).toBe(false);
-        expect(client.channelManager.get('messaging:general')).toBe(fresh);
+        client.dispatchEvent(deletionEvent(distinctCid, deletedAt));
+
+        expect(again.pendingDisposal).toBe(false);
+        expect(client.channelManager.get(distinctCid)).toBe(again);
+        expect(clientListener).toHaveBeenCalledTimes(1);
+        expect(channelListener).toHaveBeenCalledTimes(1);
+        // the offline DB judges it itself (`handleEvent`)
+        expect(executeQuerySafely).toHaveBeenCalledWith(expect.any(Function), {
+          method: 'handleEvent;channel.deleted',
+        });
       });
 
       it('still applies a later deletion of the channel created again', async () => {
-        const first = client.channel('messaging', 'general');
-        await first.delete();
-        const fresh = client.channel('messaging', 'general');
+        const again = await createAgain();
 
-        client.dispatchEvent(
-          deletionEvent('messaging:general', deletedAt + 1_000_000_000),
-        );
+        client.dispatchEvent(deletionEvent(distinctCid, deletedAt + 1_000_000_000));
 
-        expect(fresh.pendingDisposal).toBe(true);
+        expect(again.pendingDisposal).toBe(true);
+        expect(client.channelManager.get(distinctCid)).toBeUndefined();
       });
+    });
+  });
 
-      it('forgets the deletion once its event arrived', async () => {
-        const recorded = () =>
-          (
-            client.channelManager as unknown as {
-              locallyDeletedChannels: Map<string, number>;
-            }
-          ).locallyDeletedChannels;
-        await client.channel('messaging', 'general').delete();
-        await client.channel('messaging', 'random').delete();
-        expect([...recorded().keys()]).toEqual(['messaging:general', 'messaging:random']);
-        client.channel('messaging', 'general');
+  describe('when another client deleted it', () => {
+    it('applies the deletion', async () => {
+      const channel = await createFromMembers();
 
-        // stale: dropped
-        client.dispatchEvent(deletionEvent('messaging:general', deletedAt));
-        // before the channel was created again: applied
-        client.dispatchEvent(deletionEvent('messaging:random', deletedAt));
+      client.dispatchEvent(deletionEvent(distinctCid, deletedAt));
 
-        expect(recorded().size).toBe(0);
-      });
+      expect(channel.pendingDisposal).toBe(true);
+      expect(client.channelManager.get(distinctCid)).toBeUndefined();
+    });
+
+    it('applies it to a channel truncated before', async () => {
+      const channel = await createFromMembers();
+      channel.data = {
+        ...channel.data,
+        truncated_at: (deletedAt - 1_000_000_000) as never,
+      };
+
+      client.dispatchEvent(deletionEvent(distinctCid, deletedAt));
+
+      expect(channel.pendingDisposal).toBe(true);
     });
   });
 });

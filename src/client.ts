@@ -972,8 +972,6 @@ export class StreamChat extends ChatApi {
 
   dispatchEvent = (event: Event) => {
     if (event.received_at == null) event.received_at = nowNs();
-    // `channel.delete()` applied it already, and the channel was created again since
-    if (this.channelManager.isStaleDeletionEvent(event)) return;
 
     const postListenerCallbacks = this._handleClientEvent(event as WSEvent);
 
@@ -1219,7 +1217,9 @@ export class StreamChat extends ChatApi {
     if (
       (event.type === 'channel.deleted' ||
         event.type === 'notification.channel_deleted') &&
-      event.cid
+      event.cid &&
+      // a late event of a deletion the channel was created again after
+      !this.channelManager.isStaleDeletion(event.cid, event.channel?.deleted_at)
     ) {
       const { cid } = event;
       client.state.deleteAllChannelReference(cid);
