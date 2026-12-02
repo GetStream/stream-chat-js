@@ -1872,10 +1872,7 @@ export class Channel extends ChannelApi {
     if (range) this.pinnedMessagesPaginator.removeRewoundMessages(range);
     this.messagePaginator.setQueriedLatestMessageAt(channel?.last_message_at);
 
-    if (removed.length) {
-      this._lowerUnreadCountForDeletedMessages(removed);
-      this.messagePaginator.forgetRemovedInUnreadSnapshot(removed);
-    }
+    if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
     // Every rewind, even one that hid no loaded channel message: it can hide thread replies, which
     // the channel does not hold. A thread whose parent was hidden is left alone: reloading it would

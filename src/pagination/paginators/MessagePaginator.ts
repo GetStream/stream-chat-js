@@ -653,38 +653,6 @@ export class MessagePaginator extends MessageIntervalPaginator {
   };
 
   /**
-   * Takes messages that are gone from the channel (a rewind hid them) out of the unread snapshot,
-   * and keeps the rest of it: the separator still marks the unread messages that remain. An ID that
-   * points at one of them is cleared, and the count loses the ones it counted (newer than
-   * `lastReadAt` and counted as unread, soft-deleted ones aside, as for the own unread count).
-   * Without a `lastReadAt` the count is left as is.
-   */
-  forgetRemovedInUnreadSnapshot = (removed: LocalMessage[]) => {
-    if (!removed.length) return;
-    const { firstUnreadMessageId, lastReadAt, lastReadMessageId, unreadCount } =
-      this.unreadStateSnapshot.getLatestValue();
-    const removedIds = new Set(removed.map((message) => message.id));
-    const removedUnread =
-      lastReadAt == null
-        ? 0
-        : removed.filter(
-            (message) =>
-              message.type !== 'deleted' &&
-              message.created_at > lastReadAt &&
-              this.channel._countMessageAsUnread(message),
-          ).length;
-    this.setUnreadSnapshot({
-      firstUnreadMessageId:
-        firstUnreadMessageId && removedIds.has(firstUnreadMessageId)
-          ? null
-          : firstUnreadMessageId,
-      lastReadMessageId:
-        lastReadMessageId && removedIds.has(lastReadMessageId) ? null : lastReadMessageId,
-      unreadCount: Math.max(0, unreadCount - removedUnread),
-    });
-  };
-
-  /**
    * Applies the rest of the response, then takes the unread snapshot after a first-page query, from
    * the read state the response brought. A viewed channel is marked read right after it opens, so
    * the snapshot keeps the unread state from before, for unread UI indicators.
