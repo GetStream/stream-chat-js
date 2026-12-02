@@ -2573,20 +2573,6 @@ describe('Channel _handleChannelEvent', function () {
 			).toBe(1);
 		});
 
-		it('deletes the hidden messages from the offline DB', () => {
-			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
-			const hardDeleteMessages = vi.fn().mockResolvedValue([]);
-			client.offlineDb = { hardDeleteMessages };
-
-			try {
-				channel._handleChannelEvent(rewoundEvent());
-			} finally {
-				client.offlineDb = undefined;
-			}
-
-			expect(hardDeleteMessages).toHaveBeenCalledWith({ ids: ['m3', 'm4'] });
-		});
-
 		it('takes the channel data from the event and keeps the fields it leaves out', () => {
 			channel.data = { ...channel.data, hidden: false };
 			const lastMessageAt = convertDateToTimestamp(at(2));

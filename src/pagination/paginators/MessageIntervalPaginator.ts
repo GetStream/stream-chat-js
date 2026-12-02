@@ -2023,7 +2023,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    * Rewind for `channel.rewound` and `notification.channel_rewound`: removes the loaded
    * server-confirmed messages created after `after` (the channel's `last_message_at` after the
    * rewind; none means every message) and at or before `upTo` (the rewind's `created_at`), across all
-   * intervals, and deletes them from the offline DB. Also tells whether the newest interval lost any.
+   * intervals, and tells whether the newest interval lost any. The offline DB is updated on the event.
    */
   rewind({ after, upTo }: { after?: TimestampNS | null; upTo: TimestampNS }): {
     removed: LocalMessage[];
@@ -2037,7 +2037,9 @@ export class MessageIntervalPaginator extends BasePaginator<
         createdAt !== null && (after == null || createdAt > after) && createdAt <= upTo
       );
     });
-    this.removeReconciledItems(removed.map((message) => message.id));
+    this.batch(() => removed.forEach(({ id }) => this.removeItem({ id })), {
+      coalesce: true,
+    });
     return { removed, removedFromHead: removed.some(({ id }) => headIds.has(id)) };
   }
 

@@ -227,6 +227,15 @@ export type DBDeleteMessagesForChannelType = {
   execute?: boolean;
 };
 
+export type DBDeleteMessagesForChannelInRangeType = {
+  cid: string;
+  /** Messages created after it are deleted; none means from the first one (unix nanoseconds). */
+  after?: TimestampNS | null;
+  /** Messages created at or before it are deleted (unix nanoseconds). */
+  upTo: TimestampNS;
+  execute?: boolean;
+};
+
 export type DBChannelExistsType = {
   cid: string;
 };
@@ -325,6 +334,9 @@ export interface OfflineDBApi {
   deleteChannel: (options: DBDeleteChannelType) => Promise<ExecuteBatchDBQueriesType>;
   deleteMessagesForChannel: (
     options: DBDeleteMessagesForChannelType,
+  ) => Promise<ExecuteBatchDBQueriesType>;
+  deleteMessagesForChannelInRange: (
+    options: DBDeleteMessagesForChannelInRangeType,
   ) => Promise<ExecuteBatchDBQueriesType>;
   dropPendingTasks: (
     options: DBDropPendingTasksType,

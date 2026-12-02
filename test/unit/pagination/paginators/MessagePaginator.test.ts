@@ -1492,7 +1492,7 @@ describe('MessagePaginator', () => {
       unsubscribe();
     });
 
-    it('deletes the removed messages from the offline DB, and touches nothing when none are', () => {
+    it('leaves the offline DB to the event handler', () => {
       const hardDeleteMessages = vi.fn().mockResolvedValue([]);
       const channelWithOfflineDb = {
         cid: 'channel-id',
@@ -1506,11 +1506,10 @@ describe('MessagePaginator', () => {
       });
       loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
 
-      paginator.rewind({ after: at(5), upTo: at(6) });
-      expect(hardDeleteMessages).not.toHaveBeenCalled();
-
       paginator.rewind({ after: at(1), upTo: at(6) });
-      expect(hardDeleteMessages).toHaveBeenCalledWith({ ids: ['m2'] });
+
+      expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
+      expect(hardDeleteMessages).not.toHaveBeenCalled();
     });
 
     it('tells whether the newest interval lost messages', () => {
