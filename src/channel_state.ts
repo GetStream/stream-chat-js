@@ -156,6 +156,19 @@ export type ChannelActivationState = {
 };
 
 /**
+ * The current user's cleared history in this channel, from hiding it with `clear_history`
+ * (`channel.hidden`) or a channel response's `hide_messages_before`.
+ */
+export type ClearedHistoryState = {
+  /**
+   * Unix nanoseconds. The server hides from this user every message created at or before it, and every
+   * thread whose parent was, also after the channel is shown again. `undefined` until a cutoff is
+   * known. It only moves forward, as on the server.
+   */
+  hiddenMessagesCutoff: TimestampNS | undefined;
+};
+
+/**
  * Driven by the `ai_indicator.update` / `.clear` / `.stop` events. Reset to `Idle` when the connection
  * closes or goes unhealthy, as the `clear`/`stop` that ends a response is missed and not replayed.
  */
@@ -177,6 +190,7 @@ export type ChannelStateData = ChannelWatchState &
   MuteStatusState &
   ChannelLifecycleState &
   ChannelActivationState &
+  ClearedHistoryState &
   AIIndicatorState;
 
 /**
@@ -206,6 +220,7 @@ export class ChannelState extends StateStore<ChannelStateData> {
       pendingDisposal: false,
       supersededBy: undefined,
       active: false,
+      hiddenMessagesCutoff: undefined,
       aiState: AIStates.Idle,
     });
     this._channel = channel;

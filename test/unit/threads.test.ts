@@ -2900,9 +2900,10 @@ describe('Threads 2.0', () => {
       const original = state.subscribeWithSelector.bind(state);
       vi.spyOn(state, 'subscribeWithSelector').mockImplementation((selector, handler) => {
         const unsubscribe = vi.fn(original(selector, handler));
-        // Only the manager's disposal listener selects exactly `pendingDisposal`.
-        const keys = Object.keys(selector(state.getLatestValue()));
-        if (keys.length === 1 && keys[0] === 'pendingDisposal')
+        // Only the manager's disposal listener selects exactly `pendingDisposal` and
+        // `hiddenMessagesCutoff`.
+        const keys = Object.keys(selector(state.getLatestValue())).sort().join();
+        if (keys === 'hiddenMessagesCutoff,pendingDisposal')
           unsubscribes.push(unsubscribe);
         return unsubscribe;
       });

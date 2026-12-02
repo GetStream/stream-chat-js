@@ -2918,6 +2918,11 @@ export class Channel extends ChannelApi {
         if (event.clear_history) {
           this.messagePaginator.clearStateAndCache();
           this.pinnedMessagesPaginator.clearStateAndCache();
+          // The event's channel carries no cutoff of its own. The server sets it just before it builds
+          // the event, so `created_at` stands in for it (see the offline DB's handler of this event).
+          this.advanceHiddenMessagesCutoff(
+            event.channel?.hide_messages_before ?? event.created_at,
+          );
         }
         break;
       }
@@ -3112,6 +3117,18 @@ export class Channel extends ChannelApi {
       keepsQueriedLatestMessageAt: true,
     });
     this.pinnedMessagesPaginator.truncate({ truncatedAt: cutoff, inclusive: true });
+    this.advanceHiddenMessagesCutoff(cutoff);
+  }
+
+  /**
+   * Publishes the user's cleared-history cutoff as `hiddenMessagesCutoff`, moving it forward only, as
+   * the server does. `client.threads` follows it to let go of the threads it hides.
+   */
+  private advanceHiddenMessagesCutoff(cutoff: TimestampNS | undefined) {
+    if (cutoff == null || !Number.isFinite(cutoff)) return;
+    const { hiddenMessagesCutoff } = this.state.getLatestValue();
+    if (hiddenMessagesCutoff != null && hiddenMessagesCutoff >= cutoff) return;
+    this.state.partialNext({ hiddenMessagesCutoff: cutoff });
   }
 
   _extendEventWithOwnReactions(

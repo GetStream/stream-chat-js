@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Thread } from '../../src';
 import type { Channel, MessageResponse, StreamChat } from '../../src';
 import { generateChannel } from './test-utils/generateChannel';
 import { generateMsg } from './test-utils/generateMessage';
@@ -302,6 +303,94 @@ describe('cleared history (hide_messages_before)', () => {
           execute: false,
         }),
       );
+    });
+  });
+
+  /**
+   * The server drops a thread whose parent was created at or before the cutoff: `queryThreads` leaves
+   * it out and `getThread` answers 404. So the thread list and the thread store let it go too.
+   */
+  describe('threads', () => {
+    const threadOn = (channel: Channel, parentId: string, offsetMinutes: number) =>
+      new Thread({ channel, client, parentMessage: msg(parentId, offsetMinutes) });
+    const listedIds = () =>
+      client.threads.paginator.items?.map((thread) => thread.id) ?? [];
+    const storedIds = () =>
+      ['t-before', 't-at', 't-after', 't-opened'].filter((threadId) =>
+        client.threads.get(threadId),
+      );
+
+    /** Listed threads before, at and after the cutoff, and an opened (unlisted) one before it. */
+    const setUp = () => {
+      const channel = client.channelManager.ensure({ type, id });
+      client.threads.paginator.setItems({
+        isFirstPage: true,
+        isLastPage: true,
+        valueOrFactory: [
+          threadOn(channel, 't-before', -10),
+          threadOn(channel, 't-at', 0),
+          threadOn(channel, 't-after', 5),
+        ],
+      });
+      client.threads.ensure({ channel, parentMessage: msg('t-opened', -5) });
+      expect(listedIds()).toEqual(['t-before', 't-at', 't-after']);
+      expect(storedIds()).toEqual(['t-before', 't-at', 't-after', 't-opened']);
+      return channel;
+    };
+
+    const hiddenEvent = (clearHistory: boolean) =>
+      ({
+        type: 'channel.hidden',
+        cid,
+        channel_id: id,
+        channel_type: type,
+        clear_history: clearHistory,
+        created_at: cutoff,
+        channel: { id, type, cid },
+      }) as never;
+
+    it('a channel response with a cutoff removes the threads of parents at or before it', async () => {
+      const channel = setUp();
+      respondWith(
+        generateChannel({
+          channel: { id, type },
+          hide_messages_before: cutoff,
+          messages: newMessages,
+        }),
+      );
+
+      await channel.watch();
+
+      expect(listedIds()).toEqual(['t-after']);
+      expect(storedIds()).toEqual(['t-after']);
+    });
+
+    it('channel.hidden with clear_history removes the threads of parents up to the event', () => {
+      setUp();
+
+      client.dispatchEvent(hiddenEvent(true));
+
+      expect(listedIds()).toEqual(['t-after']);
+      expect(storedIds()).toEqual(['t-after']);
+    });
+
+    it('channel.hidden without clear_history removes no thread', () => {
+      setUp();
+
+      client.dispatchEvent(hiddenEvent(false));
+
+      expect(listedIds()).toEqual(['t-before', 't-at', 't-after']);
+      expect(storedIds()).toEqual(['t-before', 't-at', 't-after', 't-opened']);
+    });
+
+    it('a channel response without a cutoff removes no thread', async () => {
+      const channel = setUp();
+      respondWith(generateChannel({ channel: { id, type }, messages: newMessages }));
+
+      await channel.watch();
+
+      expect(listedIds()).toEqual(['t-before', 't-at', 't-after']);
+      expect(storedIds()).toEqual(['t-before', 't-at', 't-after', 't-opened']);
     });
   });
 });
