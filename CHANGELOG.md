@@ -1,3 +1,13 @@
+## [10.5.0](https://github.com/GetStream/stream-chat-js/compare/v10.4.0...v10.5.0) (2026-12-02)
+
+### Bug Fixes
+
+* **deps:** bump @stream-io/state-store to 1.3.1 ([#2053](https://github.com/GetStream/stream-chat-js/issues/2053)) ([511a152](https://github.com/GetStream/stream-chat-js/commit/511a152a4a93451cd3c9491b74fcc8a5baee5214))
+
+### Features
+
+* **scheduledMessages:** tell requests queued offline from failed ones ([#2054](https://github.com/GetStream/stream-chat-js/issues/2054)) ([bd2c21d](https://github.com/GetStream/stream-chat-js/commit/bd2c21d6e23510d913dc23da75cafcd4891e533c)), closes [#2051](https://github.com/GetStream/stream-chat-js/issues/2051) [#4033](https://github.com/GetStream/stream-chat-js/issues/4033)
+
 ## [10.4.0](https://github.com/GetStream/stream-chat-js/compare/v10.3.1...v10.4.0) (2026-12-01)
 
 ### Bug Fixes
