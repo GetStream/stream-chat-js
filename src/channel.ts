@@ -1919,9 +1919,8 @@ export class Channel extends ChannelApi {
     const { rewind } = event;
     const removed = rewind
       ? this.messagePaginator.removeRewoundMessages({
-          inclusive: rewind.inclusive,
-          messageId: rewind.message_id,
-          rewoundAt: rewind.created_at,
+          after: event.channel?.last_message_at,
+          upTo: rewind.created_at,
         })
       : null;
     this.messagePaginator.setQueriedLatestMessageAt(event.channel?.last_message_at);
@@ -1936,10 +1935,6 @@ export class Channel extends ChannelApi {
         () => ids.forEach((id) => this.pinnedMessagesPaginator.removeItem({ id })),
         { coalesce: true },
       );
-      // best effort: the loaded state is already right
-      this.getClient()
-        .offlineDb?.hardDeleteMessages({ ids })
-        .catch(() => undefined);
     }
 
     // Every rewind, even one that hid no loaded channel message: it can hide thread replies, which

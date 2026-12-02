@@ -2378,7 +2378,13 @@ describe('Channel _handleChannelEvent', function () {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
 			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(reloadResponse([msg('m1', 1)]));
 
-			channel._handleChannelEvent(rewoundEvent({ rewind: { inclusive: true } }));
+			// inclusive: the server sets `last_message_at` to the message before the target
+			channel._handleChannelEvent(
+				rewoundEvent({
+					channel: { last_message_at: convertDateToTimestamp(at(1)) },
+					rewind: { inclusive: true },
+				}),
+			);
 
 			expect(ids()).toEqual(['m1']);
 		});
@@ -2396,18 +2402,6 @@ describe('Channel _handleChannelEvent', function () {
 			channel._handleChannelEvent(rewoundEvent());
 
 			expect(ids()).toEqual(['m1', 'm2', 'failed', 'm6']);
-		});
-
-		it('falls back to the reload when the target message is not loaded', async () => {
-			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
-			vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
-				reloadResponse([msg('m1', 1), msg('m2', 2)]),
-			);
-
-			channel._handleChannelEvent(rewoundEvent());
-
-			expect(ids()).toEqual(['m3', 'm4']);
-			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
 		});
 
 		it('removes hidden pinned messages', () => {
@@ -2520,45 +2514,6 @@ describe('Channel _handleChannelEvent', function () {
 			});
 		});
 
-		it('clears a snapshot ID the fallback reload removed, and only after it reloaded', async () => {
-			// the target m2 is not loaded, so the hidden range is unknown until the reload
-			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
-			channel.messagePaginator.setUnreadSnapshot({
-				firstUnreadMessageId: 'm4',
-				lastReadAt: convertDateToTimestamp(at(1)),
-				lastReadMessageId: 'm1',
-				unreadCount: 3,
-			});
-			let resolveReload;
-			vi.spyOn(channel, 'getOrCreate').mockReturnValue(
-				new Promise((resolve) => {
-					resolveReload = () => resolve(reloadResponse([msg('m1', 1), msg('m2', 2)]));
-				}),
-			);
-
-			channel._handleChannelEvent(rewoundEvent());
-
-			expect(
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue()
-					.firstUnreadMessageId,
-			).toBe('m4');
-			resolveReload();
-			await vi.waitFor(() => {
-				expect(
-					channel.messagePaginator.unreadStateSnapshot.getLatestValue()
-						.firstUnreadMessageId,
-				).toBeNull();
-			});
-			// not loaded before the reload: nothing says it is gone
-			expect(
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().lastReadMessageId,
-			).toBe('m1');
-			// m3 and m4 were unread and are gone; m2 stays unread
-			expect(
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
-			).toBe(1);
-		});
-
 		it('leaves the snapshot and the lists alone when nothing reloaded', async () => {
 			channel.initialized = false;
 			channel.messagePaginator.setUnreadSnapshot({
@@ -2609,156 +2564,6 @@ describe('Channel _handleChannelEvent', function () {
 			resolvers[1](reloadResponse([msg('m1', 1)]));
 			await vi.waitFor(() => expect(ids()).toEqual(['m1']));
 			expect(getOrCreate).toHaveBeenCalledTimes(2);
-		});
-
-		it('takes the hidden messages out of the unread snapshot once when two rewinds share a reload', async () => {
-			// the target m2 is not loaded, so each rewind waits for the reload
-			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
-			channel.messagePaginator.setUnreadSnapshot({
-				firstUnreadMessageId: null,
-				lastReadAt: convertDateToTimestamp(at(1)),
-				lastReadMessageId: 'm1',
-				unreadCount: 3,
-			});
-			const resolvers = [];
-			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
-				() =>
-					new Promise((resolve) => {
-						resolvers.push(resolve);
-					}),
-			);
-			const running = channel.reload();
-
-			channel._handleChannelEvent(rewoundEvent());
-			channel._handleChannelEvent(rewoundEvent());
-
-			// the running request predates the rewinds
-			resolvers[0](
-				reloadResponse([msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]),
-			);
-			await running;
-			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
-			resolvers[1](reloadResponse([msg('m1', 1), msg('m2', 2)]));
-			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
-			await Promise.resolve();
-
-			// m3 and m4 leave the count once; m2 stays unread
-			expect(
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
-			).toBe(1);
-		});
-
-		it('takes a message a later rewind hid out of the unread snapshot after the trailing reload', async () => {
-			const rewoundAt = (minute, second) =>
-				convertDateToTimestamp(new Date(Date.UTC(2020, 0, 1, 0, minute, second)));
-			seedLatestWindow(channel, [msg('m4', 4), msg('m5', 5), msg('m6', 6)]);
-			channel.messagePaginator.setUnreadSnapshot({
-				firstUnreadMessageId: null,
-				lastReadAt: convertDateToTimestamp(at(1)),
-				lastReadMessageId: 'm1',
-				unreadCount: 5,
-			});
-			const resolvers = [];
-			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
-				() =>
-					new Promise((resolve) => {
-						resolvers.push(resolve);
-					}),
-			);
-			const snapshotCount = () =>
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount;
-
-			// hides m4 and m5 (m6 came later); the second one, during its reload, hides m3 to m6
-			channel._handleChannelEvent(
-				rewoundEvent({ rewind: { message_id: 'm3', created_at: rewoundAt(5, 30) } }),
-			);
-			channel._handleChannelEvent(
-				rewoundEvent({ rewind: { message_id: 'm2', created_at: rewoundAt(7, 0) } }),
-			);
-			expect(getOrCreate).toHaveBeenCalledTimes(1);
-
-			resolvers[0](
-				reloadResponse([msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m6', 6)]),
-			);
-			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
-			// m4 and m5 are gone; m6 is still loaded and waits for the trailing reload
-			expect(snapshotCount()).toBe(3);
-
-			resolvers[1](reloadResponse([msg('m1', 1), msg('m2', 2)]));
-			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
-			await vi.waitFor(() => expect(snapshotCount()).toBe(2));
-			await Promise.resolve();
-			expect(snapshotCount()).toBe(2);
-		});
-
-		it('does not take a message out of the unread snapshot again after a later rewind removed it locally', async () => {
-			// the first rewind's target m2 is not loaded: it waits for the reload
-			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4), msg('m5', 5)]);
-			channel.messagePaginator.setUnreadSnapshot({
-				firstUnreadMessageId: null,
-				lastReadAt: convertDateToTimestamp(at(1)),
-				lastReadMessageId: 'm1',
-				unreadCount: 4,
-			});
-			const resolvers = [];
-			vi.spyOn(channel, 'getOrCreate').mockImplementation(
-				() =>
-					new Promise((resolve) => {
-						resolvers.push(resolve);
-					}),
-			);
-			const snapshotCount = () =>
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount;
-
-			channel._handleChannelEvent(
-				rewoundEvent({
-					rewind: { message_id: 'm2', created_at: convertDateToTimestamp(at(10)) },
-				}),
-			);
-			// the loaded target m3: m4 and m5 leave at once
-			channel._handleChannelEvent(
-				rewoundEvent({
-					rewind: { message_id: 'm3', created_at: convertDateToTimestamp(at(11)) },
-				}),
-			);
-			expect(snapshotCount()).toBe(2);
-
-			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2)]));
-			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
-			await Promise.resolve();
-			// only m3 leaves with the reload; m2 stays unread
-			expect(snapshotCount()).toBe(1);
-		});
-
-		it('drops the pending rewind candidates on a truncation', async () => {
-			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
-			let resolveReload;
-			vi.spyOn(channel, 'getOrCreate').mockReturnValue(
-				new Promise((resolve) => {
-					resolveReload = () => resolve(reloadResponse([msg('m1', 1), msg('m2', 2)]));
-				}),
-			);
-			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
-
-			channel._handleChannelEvent(rewoundEvent());
-			channel._handleChannelEvent({
-				type: 'channel.truncated',
-				cid: channel.cid,
-				channel: { truncated_at: at(3).toISOString() },
-			});
-			// a snapshot taken after the truncation, which already leaves m3 and m4 out
-			channel.messagePaginator.setUnreadSnapshot({
-				firstUnreadMessageId: null,
-				lastReadAt: convertDateToTimestamp(at(1)),
-				lastReadMessageId: 'm1',
-				unreadCount: 1,
-			});
-
-			resolveReload();
-			await vi.waitFor(() => expect(ingestChannel).toHaveBeenCalledWith(channel));
-			expect(
-				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
-			).toBe(1);
 		});
 
 		it("flags the channel's threads stale, except one whose parent was hidden", () => {

@@ -2020,39 +2020,25 @@ export class MessageIntervalPaginator extends BasePaginator<
   };
 
   /**
-   * Removes the loaded messages a rewind hid (`channel.rewound`, `notification.channel_rewound`),
-   * across all intervals: those created after the target message `messageId`, up to the rewind's
-   * `rewoundAt`, and the target itself when `inclusive`. Unsent and failed messages stay: the server
-   * never had them. Returns the removed messages, as they were before. Returns `null`, removing
-   * nothing, when the target message is not loaded: the hidden range is then unknown.
+   * Removes the loaded server-confirmed messages a rewind hid: created after `after` (the channel's
+   * `last_message_at` after the rewind; none means every message) and at or before `upTo` (the
+   * rewind's `created_at`). Also deletes them from the offline DB. Returns the removed messages.
    */
   removeRewoundMessages = ({
-    inclusive,
-    messageId,
-    rewoundAt,
+    after,
+    upTo,
   }: {
-    inclusive: boolean;
-    messageId: string;
-    rewoundAt: TimestampNS;
-  }): LocalMessage[] | null => {
-    const targetAt = getMessageCreatedAtTimestamp(this.getItem(messageId));
-    if (targetAt === null) return null;
-
+    after?: TimestampNS | null;
+    upTo: TimestampNS;
+  }): LocalMessage[] => {
     const removed = this._itemIndex.values().filter((message) => {
       if (!this.isServerConfirmedMessage(message)) return false;
-      if (message.id === messageId) return inclusive;
       const createdAt = getMessageCreatedAtTimestamp(message);
-      return createdAt !== null && createdAt > targetAt && createdAt <= rewoundAt;
+      return (
+        createdAt !== null && (after == null || createdAt > after) && createdAt <= upTo
+      );
     });
-    if (!removed.length) return removed;
-
-    // Coalesce: one emit for the active interval and one shared-store flush.
-    this.batch(
-      () => {
-        for (const message of removed) this.removeItem({ id: message.id });
-      },
-      { coalesce: true },
-    );
+    this.removeReconciledItems(removed.map((message) => message.id));
     return removed;
   };
 
