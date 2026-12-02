@@ -1874,17 +1874,6 @@ export class Channel extends ChannelApi {
 
     if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
-    // Every rewind, even one that hid no loaded channel message: it can hide thread replies, which
-    // the channel does not hold. A thread whose parent was hidden is left alone: reloading it would
-    // ask for a message the server hides.
-    const removedIds = new Set(removed.map((message) => message.id));
-    for (const thread of this.getClient().threads.registeredThreads) {
-      if (thread.channel.cid !== this.cid || removedIds.has(thread.id)) continue;
-      if (!thread.state.getLatestValue().isStateStale) {
-        thread.state.partialNext({ isStateStale: true });
-      }
-    }
-
     // The newest loaded messages lost some, so the list may be short or empty: a watcher refills it
     // with the newest page. A reload would watch the channel for a member who is not watching it.
     if (event.type === 'channel.rewound' && removed.some(({ id }) => headIds.has(id))) {

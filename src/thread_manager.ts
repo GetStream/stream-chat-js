@@ -17,6 +17,7 @@ import type {
   MessageResponse,
   OwnUserResponse,
   ThreadStateResponse,
+  TimestampNS,
 } from './types';
 import { WithSubscriptions } from './utils/WithSubscriptions';
 
@@ -337,6 +338,27 @@ export class ThreadManager extends WithSubscriptions {
               thread?.handleReactionChanged(event),
             ),
           ),
+      ),
+      // A rewind hides replies by `created_at` too, so a thread with a reply newer than the channel's
+      // `last_message_at` after it may have lost some: it reloads when shown. A thread whose parent
+      // was hidden is left alone, since the server hides that message.
+      ...(['channel.rewound', 'notification.channel_rewound'] as const).map((eventType) =>
+        this.client.on(eventType, ({ channel, cid, rewind }) => {
+          if (!rewind) return;
+          const after = channel?.last_message_at;
+          const isNewerThanKept = (at: TimestampNS | null) =>
+            at !== null && (after == null || at > after);
+          this.threadStore.values().forEach((thread) => {
+            const { isStateStale, parentMessage } = thread.state.getLatestValue();
+            if (thread.channel.cid !== cid || isStateStale) return;
+            const isParentHidden =
+              isNewerThanKept(parentMessage.created_at) &&
+              parentMessage.created_at <= rewind.created_at;
+            if (isParentHidden) return;
+            if (!isNewerThanKept(thread.messagePaginator.latestMessageAt)) return;
+            thread.state.partialNext({ isStateStale: true });
+          });
+        }),
       ),
       // A user's replies can be in any thread, so the user events are the exception.
       ...(['user.messages.deleted', 'user.deleted'] as const).map((eventType) =>

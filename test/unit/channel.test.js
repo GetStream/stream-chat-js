@@ -2448,44 +2448,6 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.state.read[user.id].unread_messages).toBe(1);
 		});
 
-		it("flags the channel's threads stale, except one whose parent was hidden", () => {
-			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
-			const makeThread = (id, threadChannel) => ({
-				id,
-				channel: threadChannel,
-				state: new StateStore({ isStateStale: false }),
-			});
-			const own = makeThread('m1', channel);
-			const hiddenParent = makeThread('m3', channel);
-			const other = makeThread('o1', client.channel('messaging', 'other'));
-			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([
-				own,
-				hiddenParent,
-				other,
-			]);
-
-			channel._handleChannelEvent(rewoundEvent());
-
-			expect(own.state.getLatestValue().isStateStale).toBe(true);
-			expect(hiddenParent.state.getLatestValue().isStateStale).toBe(false);
-			expect(other.state.getLatestValue().isStateStale).toBe(false);
-		});
-
-		it('flags the threads stale when the rewind hid no loaded channel message', () => {
-			// the rewind can still hide thread replies, which the channel does not hold
-			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
-			const thread = {
-				id: 'm1',
-				channel,
-				state: new StateStore({ isStateStale: false }),
-			};
-			vi.spyOn(client.threads, 'registeredThreads', 'get').mockReturnValue([thread]);
-
-			channel._handleChannelEvent(rewoundEvent());
-
-			expect(thread.state.getLatestValue().isStateStale).toBe(true);
-		});
-
 		it('deletes the hidden messages from the offline DB', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
 			const hardDeleteMessages = vi.fn().mockResolvedValue([]);
