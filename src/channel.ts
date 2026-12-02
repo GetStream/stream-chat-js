@@ -229,8 +229,10 @@ export class Channel extends ChannelApi {
   lastKeyStroke?: Date;
   lastTypingEvent: Date | null;
   isTyping: boolean;
-  /** Reentrancy guard for {@link Channel.reload}. */
+  /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
+  /** Set by a rewind during a reload, whose request may predate it: reload once more after it. */
+  private _reloadAgain = false;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1733,6 +1735,10 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
+      if (this._reloadAgain) {
+        this._reloadAgain = false;
+        if (!this.pendingDisposal) runDetached(this.reload(), { context: 'reloadAgain' });
+      }
     }
   }
 
@@ -1875,9 +1881,15 @@ export class Channel extends ChannelApi {
 
     if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
-    // The newest loaded messages lost some, so the list may be short or empty: a watcher refills it
-    // with the newest page. A reload would watch the channel for a member who is not watching it.
-    if (event.type === 'channel.rewound' && removed.some(({ id }) => headIds.has(id))) {
+    // A reload would watch the channel for a member who is not watching it.
+    if (event.type !== 'channel.rewound') return;
+    // A running reload's request may predate the rewind and bring hidden messages back.
+    if (this._reloading) {
+      this._reloadAgain = true;
+      return;
+    }
+    // The newest loaded messages lost some, so the list may be short or empty: refill it.
+    if (removed.some(({ id }) => headIds.has(id))) {
       runDetached(this.reload(), { context: 'channelRewound' });
     }
   }

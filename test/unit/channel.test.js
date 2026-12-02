@@ -2382,6 +2382,62 @@ describe('Channel _handleChannelEvent', function () {
 			expect(getOrCreate).not.toHaveBeenCalled();
 		});
 
+		it('reloads once more after a reload that was running when the rewind arrived', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			const resolvers = [];
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolvers.push(resolve);
+					}),
+			);
+			const running = channel.reload();
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+
+			// two rewinds during the running reload share the one reload queued after it
+			const toM1 = rewoundEvent({
+				channel: { last_message_at: convertDateToTimestamp(at(1)) },
+				rewind: { message_id: 'm1' },
+			});
+			channel._handleChannelEvent(toM1);
+			channel._handleChannelEvent(toM1);
+			expect(ids()).toEqual(['m1']);
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+
+			// the running request predates the rewind and brings m2 back
+			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2)]));
+			await running;
+			expect(ids()).toEqual(['m1', 'm2']);
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
+			resolvers[1](reloadResponse([msg('m1', 1)]));
+			await vi.waitFor(() => expect(ids()).toEqual(['m1']));
+			expect(getOrCreate).toHaveBeenCalledTimes(2);
+		});
+
+		it('reloads once more after a running reload even when no loaded message was hidden', async () => {
+			seedLatestWindow(channel, [msg('m1', 1)]);
+			const resolvers = [];
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolvers.push(resolve);
+					}),
+			);
+			const running = channel.reload();
+
+			// m2 is not loaded yet, so the rewind hides nothing loaded
+			channel._handleChannelEvent(
+				rewoundEvent({ channel: { last_message_at: convertDateToTimestamp(at(1)) } }),
+			);
+
+			// the running request predates the rewind and brings m2
+			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2)]));
+			await running;
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
+			resolvers[1](reloadResponse([msg('m1', 1)]));
+			await vi.waitFor(() => expect(ids()).toEqual(['m1']));
+		});
+
 		it('takes the latest message time from the event when that message is not loaded', () => {
 			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
 
