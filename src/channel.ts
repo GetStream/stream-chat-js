@@ -229,16 +229,7 @@ export class Channel extends ChannelApi {
   lastKeyStroke?: Date;
   lastTypingEvent: Date | null;
   isTyping: boolean;
-  /** The {@link Channel.reload} in flight: its re-entrancy guard. Settles after it is cleared. */
-  private _reloadInFlight?: Promise<boolean>;
-  /** The one reload queued behind {@link _reloadInFlight} (`reload({ afterInFlight: true })`). */
-  private _trailingReload?: Promise<boolean>;
-  /**
-   * Loaded messages that rewinds with an unknown hidden range may have hidden, by ID, waiting for
-   * the reloads that tell which ones are gone (see {@link _reloadAfterRewind}). Shared by the
-   * rewinds of one reload chain, so each message leaves the unread snapshot once.
-   */
-  private _rewindUnreadCandidates = new Map<string, LocalMessage>();
+  private _reloading = false;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1717,61 +1708,31 @@ export class Channel extends ChannelApi {
    * Failed (unsent) messages are kept: those loaded or in the offline DB (cold boot, eviction)
    * before the request that are no longer loaded after it are ingested again. The offline DB is
    * read on a best-effort basis.
-   *
-   * A call made while a reload runs sends nothing and resolves `false`: the running reload's
-   * response stands. With `afterInFlight`, it instead queues one more reload that runs once the
-   * running one settles, for a change the running request may predate (e.g. `channel.rewound`).
-   * Every such call made during the same reload shares the queued one.
-   *
-   * @param options.afterInFlight - Queue a reload behind one that is running instead of skipping.
-   * @returns Whether this call (or the queued reload it waited for) reloaded the channel: `false`
-   *   when it was skipped, or the channel is not initialized (and not in offline mode).
    */
-  reload({ afterInFlight = false }: { afterInFlight?: boolean } = {}): Promise<boolean> {
-    if (this._reloadInFlight) {
-      if (!afterInFlight) return Promise.resolve(false);
-      // Chained on the running reload's promise, which settles after its guard is cleared, so the
-      // queued call starts a reload of its own. A failure of the running one does not cancel it.
-      this._trailingReload ??= this._reloadInFlight.then(
-        () => this.runTrailingReload(),
-        () => this.runTrailingReload(),
-      );
-      return this._trailingReload;
+  async reload() {
+    if (this._reloading || (!this.initialized && !this.offlineMode)) return;
+    this._reloading = true;
+    try {
+      const paginator = this.messagePaginator;
+      // The reload refreshes the interval that reaches the newest message, sized to what it holds.
+      const requestedLimit =
+        Math.max(paginator.anchoredHeadItems.length, paginator.pageSize ?? 0) ||
+        undefined;
+      const offlineDb = this.getClient().offlineDb;
+      // best effort: a failing read must not fail the reload
+      const failedInDb = offlineDb
+        ? await offlineDb.getFailedMessages({ cid: this.cid }).catch(() => [])
+        : [];
+      // after the read: a message that fails meanwhile is loaded by then
+      const failedBefore = paginator.getFailedMessagesToRestore(failedInDb);
+
+      await this.runWatchQuery({ messages: { limit: requestedLimit } });
+      this.offlineMode = false;
+
+      paginator.restoreFailedMessages(failedBefore);
+    } finally {
+      this._reloading = false;
     }
-    if (this.pendingDisposal || (!this.initialized && !this.offlineMode)) {
-      return Promise.resolve(false);
-    }
-    const reload = this.runReload()
-      .then(() => true)
-      .finally(() => {
-        this._reloadInFlight = undefined;
-      });
-    this._reloadInFlight = reload;
-    return reload;
-  }
-
-  private runTrailingReload() {
-    this._trailingReload = undefined;
-    return this.reload({ afterInFlight: true });
-  }
-
-  private async runReload() {
-    const paginator = this.messagePaginator;
-    // The reload refreshes the interval that reaches the newest message, sized to what it holds.
-    const requestedLimit =
-      Math.max(paginator.anchoredHeadItems.length, paginator.pageSize ?? 0) || undefined;
-    const offlineDb = this.getClient().offlineDb;
-    // best effort: a failing read must not fail the reload
-    const failedInDb = offlineDb
-      ? await offlineDb.getFailedMessages({ cid: this.cid }).catch(() => [])
-      : [];
-    // after the read: a message that fails meanwhile is loaded by then
-    const failedBefore = paginator.getFailedMessagesToRestore(failedInDb);
-
-    await this.runWatchQuery({ messages: { limit: requestedLimit } });
-    this.offlineMode = false;
-
-    paginator.restoreFailedMessages(failedBefore);
   }
 
   /**
@@ -1897,50 +1858,29 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Applies a rewind to the loaded state at once, so the lists that route the channel on the same
-   * event see the new latest message and unread count:
-   * - removes the hidden loaded messages (see `messagePaginator.removeRewoundMessages`) from the
-   *   message list, the pinned messages and the offline DB;
-   * - lowers the own unread count by the unread ones among them. The event's `unread_count` is the
-   *   user's total across channels, not this channel's, so it is not used;
-   * - takes them out of the unread snapshot, keeping the separator for the unread messages left;
-   * - takes `last_message_at` from the event's channel, the server's value after the rewind;
-   * - flags the channel's threads stale: their replies come from their own paginator, which no
-   *   rewind event reaches, and the rewind may have hidden some of them. An open thread reloads at once, a closed one when it is opened again.
-   *
-   * Returns the removed messages, or `null` when the hidden range is unknown: the event carries no
-   * rewind, or the target message is not loaded.
-   *
-   * @internal
+   * Removes the messages a rewind hid from the message and pinned lists and lowers the own unread
+   * count by them. The hidden range runs from the channel's `last_message_at` after the rewind to
+   * the rewind's `created_at`. The event's `unread_count` is the user's total, so it is not used.
    */
-  _applyRewind(
+  private applyRewind(
     event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>,
-  ): LocalMessage[] | null {
-    const { rewind } = event;
-    const removed = rewind
-      ? this.messagePaginator.removeRewoundMessages({
-          after: event.channel?.last_message_at,
-          upTo: rewind.created_at,
-        })
-      : null;
-    this.messagePaginator.setQueriedLatestMessageAt(event.channel?.last_message_at);
+  ) {
+    const { channel, rewind } = event;
+    const range = rewind && { after: channel?.last_message_at, upTo: rewind.created_at };
+    const headIds = new Set(this.messagePaginator.anchoredHeadItems.map(({ id }) => id));
+    const removed = range ? this.messagePaginator.removeRewoundMessages(range) : [];
+    if (range) this.pinnedMessagesPaginator.removeRewoundMessages(range);
+    this.messagePaginator.setQueriedLatestMessageAt(channel?.last_message_at);
 
-    if (removed?.length) {
+    if (removed.length) {
       this._lowerUnreadCountForDeletedMessages(removed);
       this.messagePaginator.forgetRemovedInUnreadSnapshot(removed);
-      // Out of the snapshot now: a reload pending for an earlier rewind must not take them again.
-      const ids = removed.map((message) => message.id);
-      ids.forEach((id) => this._rewindUnreadCandidates.delete(id));
-      this.pinnedMessagesPaginator.batch(
-        () => ids.forEach((id) => this.pinnedMessagesPaginator.removeItem({ id })),
-        { coalesce: true },
-      );
     }
 
     // Every rewind, even one that hid no loaded channel message: it can hide thread replies, which
     // the channel does not hold. A thread whose parent was hidden is left alone: reloading it would
     // ask for a message the server hides.
-    const removedIds = new Set(removed?.map((message) => message.id));
+    const removedIds = new Set(removed.map((message) => message.id));
     for (const thread of this.getClient().threads.registeredThreads) {
       if (thread.channel.cid !== this.cid || removedIds.has(thread.id)) continue;
       if (!thread.state.getLatestValue().isStateStale) {
@@ -1948,62 +1888,11 @@ export class Channel extends ChannelApi {
       }
     }
 
-    return removed;
-  }
-
-  /**
-   * Reloads a watched channel after a rewind: the reload removes what the local removal could not
-   * (the target message was not loaded), refreshes the read state and the pinned messages, and is
-   * queued behind a reload that is running, whose request may predate the rewind. Only once it has
-   * reloaded is the channel routed into the lists again, with the refreshed read state, and are the
-   * loaded messages the reload removed taken out of the unread snapshot (as the local removal does).
-   *
-   * @internal
-   */
-  _reloadAfterRewind(
-    removedLocally: LocalMessage[] | null,
-    rewoundAt: TimestampNS | undefined,
-  ) {
-    // Only when the range was unknown (a local removal has updated the snapshot already): the
-    // loaded server-confirmed messages the rewind may have hidden, to tell after the reload which
-    // ones it removed. Kept in one map: rewinds whose reloads share a request (a trailing reload)
-    // pick out the same messages, which must leave the snapshot once.
-    if (removedLocally === null && rewoundAt != null) {
-      for (const message of this.messagePaginator.anchoredHeadItems) {
-        if (
-          message.status !== 'sending' &&
-          message.status !== 'failed' &&
-          message.type !== 'error' &&
-          message.created_at <= rewoundAt
-        ) {
-          this._rewindUnreadCandidates.set(message.id, message);
-        }
-      }
+    // The newest loaded messages lost some, so the list may be short or empty: a watcher refills it
+    // with the newest page. A reload would watch the channel for a member who is not watching it.
+    if (event.type === 'channel.rewound' && removed.some(({ id }) => headIds.has(id))) {
+      runDetached(this.reload(), { context: 'channelRewound' });
     }
-    // The ones not taken out wait for a reload queued behind this one, whose request follows a
-    // later rewind; with none queued, the rewinds did not hide them (or nothing reloaded).
-    const dropCandidatesUnlessQueued = () => {
-      if (!this._reloadInFlight && !this._trailingReload) {
-        this._rewindUnreadCandidates.clear();
-      }
-    };
-    const reload = this.reload({ afterInFlight: true });
-    reload.catch(dropCandidatesUnlessQueued);
-    runDetached(reload, {
-      context: 'channelRewound',
-      onSuccessCallback: (reloaded) => {
-        if (!reloaded || this.pendingDisposal) return dropCandidatesUnlessQueued();
-        const gone: LocalMessage[] = [];
-        for (const [id, message] of this._rewindUnreadCandidates) {
-          if (this.messagePaginator.getItem(id)) continue;
-          gone.push(message);
-          this._rewindUnreadCandidates.delete(id);
-        }
-        this.messagePaginator.forgetRemovedInUnreadSnapshot(gone);
-        dropCandidatesUnlessQueued();
-        this.getClient().channelManager.ingestChannel(this);
-      },
-    });
   }
 
   /**
@@ -2916,9 +2805,6 @@ export class Channel extends ChannelApi {
           this.messagePaginator.clearStateAndCache();
           this.pinnedMessagesPaginator.clearStateAndCache();
         }
-        // The unread snapshot went with the truncation: a pending rewind reload must not take the
-        // messages it may have hidden out of the next one.
-        this._rewindUnreadCandidates.clear();
 
         // system messages don't increment unread counts
         if (event.message) {
@@ -2935,11 +2821,7 @@ export class Channel extends ChannelApi {
       case 'channel.rewound':
       case 'notification.channel_rewound': {
         if (event.channel) channel.data = { ...channel.data, ...event.channel };
-        const removedLocally = this._applyRewind(event);
-        // A reload would watch a channel the member is not watching.
-        if (event.type === 'channel.rewound') {
-          this._reloadAfterRewind(removedLocally, event.rewind?.created_at);
-        }
+        this.applyRewind(event);
         break;
       }
       case 'member.added':
