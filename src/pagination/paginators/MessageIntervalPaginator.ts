@@ -2020,17 +2020,16 @@ export class MessageIntervalPaginator extends BasePaginator<
   };
 
   /**
-   * Removes the loaded server-confirmed messages a rewind hid: created after `after` (the channel's
-   * `last_message_at` after the rewind; none means every message) and at or before `upTo` (the
-   * rewind's `created_at`). Also deletes them from the offline DB. Returns the removed messages.
+   * Rewind for `channel.rewound` and `notification.channel_rewound`: removes the loaded
+   * server-confirmed messages created after `after` (the channel's `last_message_at` after the
+   * rewind; none means every message) and at or before `upTo` (the rewind's `created_at`), across all
+   * intervals, and deletes them from the offline DB. Also tells whether the newest interval lost any.
    */
-  removeRewoundMessages = ({
-    after,
-    upTo,
-  }: {
-    after?: TimestampNS | null;
-    upTo: TimestampNS;
-  }): LocalMessage[] => {
+  rewind({ after, upTo }: { after?: TimestampNS | null; upTo: TimestampNS }): {
+    removed: LocalMessage[];
+    removedFromHead: boolean;
+  } {
+    const headIds = new Set(this.anchoredHeadItems.map(({ id }) => id));
     const removed = this._itemIndex.values().filter((message) => {
       if (!this.isServerConfirmedMessage(message)) return false;
       const createdAt = getMessageCreatedAtTimestamp(message);
@@ -2039,8 +2038,8 @@ export class MessageIntervalPaginator extends BasePaginator<
       );
     });
     this.removeReconciledItems(removed.map((message) => message.id));
-    return removed;
-  };
+    return { removed, removedFromHead: removed.some(({ id }) => headIds.has(id)) };
+  }
 
   /** Updates the quoted-message snapshot of every cached message that quotes `message`. */
   reflectQuotedMessageUpdate = (message: LocalMessage) => {

@@ -1407,7 +1407,7 @@ describe('MessagePaginator', () => {
     });
   });
 
-  describe('removeRewoundMessages()', () => {
+  describe('rewind()', () => {
     const at = (minute: number) =>
       convertDateToTimestamp(`2025-02-01T14:${String(minute).padStart(2, '0')}:00.000Z`);
     const messageAt = (
@@ -1432,7 +1432,7 @@ describe('MessagePaginator', () => {
         messageAt('sent-after-rewind', 5),
       ]);
 
-      const removed = paginator.removeRewoundMessages({ after: at(2), upTo: at(4) });
+      const { removed } = paginator.rewind({ after: at(2), upTo: at(4) });
 
       expect(removed.map((message) => message.id)).toEqual(['hidden-1', 'at-up-to']);
       expect(paginator.items?.map((message) => message.id)).toEqual([
@@ -1450,7 +1450,7 @@ describe('MessagePaginator', () => {
         messageAt('m3', 3),
       ]);
 
-      paginator.removeRewoundMessages({ after: null, upTo: at(2) });
+      paginator.rewind({ after: null, upTo: at(2) });
 
       expect(paginator.items?.map((message) => message.id)).toEqual(['m3']);
     });
@@ -1464,7 +1464,7 @@ describe('MessagePaginator', () => {
         messageAt('hidden', 5),
       ]);
 
-      const removed = paginator.removeRewoundMessages({ after: at(1), upTo: at(6) });
+      const { removed } = paginator.rewind({ after: at(1), upTo: at(6) });
 
       expect(removed.map((message) => message.id)).toEqual(['hidden']);
       expect(paginator.items?.map((message) => message.id)).toEqual([
@@ -1486,7 +1486,7 @@ describe('MessagePaginator', () => {
       });
       emits = 0; // the synchronous initial call is not a change
 
-      paginator.removeRewoundMessages({ after: at(1), upTo: at(5) });
+      paginator.rewind({ after: at(1), upTo: at(5) });
 
       expect(emits).toBe(1);
       unsubscribe();
@@ -1506,11 +1506,30 @@ describe('MessagePaginator', () => {
       });
       loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
 
-      paginator.removeRewoundMessages({ after: at(5), upTo: at(6) });
+      paginator.rewind({ after: at(5), upTo: at(6) });
       expect(hardDeleteMessages).not.toHaveBeenCalled();
 
-      paginator.removeRewoundMessages({ after: at(1), upTo: at(6) });
+      paginator.rewind({ after: at(1), upTo: at(6) });
       expect(hardDeleteMessages).toHaveBeenCalledWith({ ids: ['m2'] });
+    });
+
+    it('tells whether the newest interval lost messages', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
+
+      expect(paginator.rewind({ after: at(2), upTo: at(5) }).removedFromHead).toBe(false);
+      expect(paginator.rewind({ after: at(1), upTo: at(5) }).removedFromHead).toBe(true);
+    });
+
+    it('takes `after` as the latest message time, and none when every message was hidden', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [messageAt('m3', 3), messageAt('m4', 4)]);
+
+      paginator.rewind({ after: at(2), upTo: at(5) });
+      expect(paginator.latestMessageAt).toBe(at(2));
+
+      paginator.rewind({ after: null, upTo: at(5) });
+      expect(paginator.latestMessageAt).toBeNull();
     });
   });
 

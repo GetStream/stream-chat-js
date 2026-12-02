@@ -1865,36 +1865,6 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Removes the messages a rewind hid from the message and pinned lists and lowers the own unread
-   * count by them. The hidden range runs from the channel's `last_message_at` after the rewind to
-   * the rewind's `created_at`. The event's `unread_count` is the user's total, so it is not used.
-   */
-  private applyRewind(
-    event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>,
-  ) {
-    const { channel, rewind } = event;
-    const range = rewind && { after: channel?.last_message_at, upTo: rewind.created_at };
-    const headIds = new Set(this.messagePaginator.anchoredHeadItems.map(({ id }) => id));
-    const removed = range ? this.messagePaginator.removeRewoundMessages(range) : [];
-    if (range) this.pinnedMessagesPaginator.removeRewoundMessages(range);
-    this.messagePaginator.setQueriedLatestMessageAt(channel?.last_message_at);
-
-    if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
-
-    // A reload would watch the channel for a member who is not watching it.
-    if (event.type !== 'channel.rewound') return;
-    // A running reload's request may predate the rewind and bring hidden messages back.
-    if (this._reloading) {
-      this._reloadAgain = true;
-      return;
-    }
-    // The newest loaded messages lost some, so the list may be short or empty: refill it.
-    if (removed.some(({ id }) => headIds.has(id))) {
-      runDetached(this.reload(), { context: 'channelRewound' });
-    }
-  }
-
-  /**
    * Counts the unread messages that mention the current user, within the channel's newest messages
    * that are loaded (see {@link newestKnownMessages}).
    *
@@ -2814,13 +2784,30 @@ export class Channel extends ChannelApi {
 
         break;
       }
-      // A rewind hides every message created after `rewind.message_id` (and that one too when
-      // `inclusive`). `channel.rewound` reaches watchers, `notification.channel_rewound` the members
-      // that are connected but not watching.
+      // `channel.rewound` reaches watchers, `notification.channel_rewound` the members that are
+      // connected but not watching. The rewind hid every message created after the channel's new
+      // `last_message_at`, up to its `created_at`. The event's `unread_count` is the user's total.
       case 'channel.rewound':
       case 'notification.channel_rewound': {
         if (event.channel) channel.data = { ...channel.data, ...event.channel };
-        this.applyRewind(event);
+        if (!event.rewind) break;
+        const range = {
+          after: event.channel?.last_message_at,
+          upTo: event.rewind.created_at,
+        };
+        const { removed, removedFromHead } = this.messagePaginator.rewind(range);
+        this.pinnedMessagesPaginator.rewind(range);
+        if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
+
+        // A reload would watch the channel for a member who is not watching it.
+        if (event.type !== 'channel.rewound') break;
+        if (this._reloading) {
+          // the running reload's request may predate the rewind and bring hidden messages back
+          this._reloadAgain = true;
+        } else if (removedFromHead) {
+          // the newest loaded messages lost some, so the list may be short or empty
+          runDetached(this.reload(), { context: 'channelRewound' });
+        }
         break;
       }
       case 'member.added':

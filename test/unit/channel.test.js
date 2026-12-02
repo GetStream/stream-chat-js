@@ -2577,7 +2577,7 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.state.read[user.id].unread_messages).to.equal(1);
 		});
 
-		it('leaves the own unread count alone when the hidden range is unknown', () => {
+		it('leaves the own unread count alone when the event carries no rewind', () => {
 			seedOwnUnreadCount(channel, 4);
 
 			channel._handleChannelEvent(notificationEvent({ rewind: undefined }));

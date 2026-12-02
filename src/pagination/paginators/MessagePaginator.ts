@@ -592,6 +592,13 @@ export class MessagePaginator extends MessageIntervalPaginator {
     });
   }
 
+  /** Also takes `after`, the newest message still visible, as the channel's latest message time. */
+  rewind(params: Parameters<MessageIntervalPaginator['rewind']>[0]) {
+    const result = super.rewind(params);
+    this.setQueriedLatestMessageAt(params.after ?? null);
+    return result;
+  }
+
   /**
    * The still-loaded message with the greatest `created_at` that `counts` (by default
    * {@link shouldAdvanceLatestMessage}), from the interval that reaches the newest message and the
