@@ -44,12 +44,14 @@ export const nsToRfc3339 = (ns: TimestampNS): string => {
 };
 
 /**
- * Converts a `Date` to a wire timestamp, at millisecond resolution.
+ * Converts a request date, a `Date` or an RFC3339 string, to a wire timestamp, at millisecond
+ * resolution.
  *
  * @param date - The date to convert.
  * @returns The same instant in unix nanoseconds.
  */
-export const dateToNs = (date: Date): TimestampNS => msToNs(date.getTime());
+export const dateToNs = (date: Date | string): TimestampNS =>
+  msToNs(new Date(date).getTime());
 
 /**
  * Like {@link nsToDate}, but `undefined` for an absent or non-finite timestamp, which would

@@ -28,8 +28,8 @@ declare const timestampNsBrand: unique symbol;
  *   nowNs()                   the local clock, wire-comparable
  *   asTimestampNS(n)          brand a number already in ns (DB rows, fixtures) -- no conversion
  *
- * A request date field is typed `Date`, not this -- pass `nsToDate(t)` when handing a
- * server-sent timestamp back to the API, or `nsToRfc3339(t)` where precision matters.
+ * A request date field is typed `Date | string`, not this -- pass `nsToRfc3339(t)` when
+ * handing a server-sent timestamp back to the API, since a `Date` stops at the millisecond.
  *
  * Values above `Number.MAX_SAFE_INTEGER` are quantised to ~256ns, so ordering holds
  * but exact equality after a JSON round-trip does not.
@@ -273,6 +273,7 @@ export interface AIVideoConfigRequest {
   ocr_rules?: Array<OCRRule>;
   ocr_severity_rules?: Array<BodyguardRule>;
   rules?: Array<AWSRekognitionRule>;
+  audio_config?: AIAudioConfigRequest;
 }
 
 export interface AIVideoConfigResponse {
@@ -281,6 +282,7 @@ export interface AIVideoConfigResponse {
   async?: boolean;
   ocr_rules?: Array<OCRRule>;
   ocr_severity_rules?: Array<BodyguardRule>;
+  audio_config?: AIAudioConfigResponse;
 }
 
 export interface APIError {
@@ -862,6 +864,10 @@ export interface BanRequest {
    * Channel where the ban applies
    */
   channel_cid?: string;
+  /**
+   * Ban the user from every channel of this type, including channels they join later. Cannot be combined with channel_cid, ip_ban, ban_from_future_channels, delete_messages or delete_reactions
+   */
+  channel_type?: string;
   /**
    * How a ban or user deletion treats the user's messages.
    */
@@ -3256,6 +3262,10 @@ export interface CreateBlockListRequest {
     | 'email_allowlist'
     | 'word'
     | 'word_allowlist';
+  /**
+   * For regex block lists, reject any rule that matches 50% or more of a built-in sample dataset as too broad
+   */
+  validate?: boolean;
 }
 
 export interface CreateBlockListResponse {
@@ -3407,8 +3417,8 @@ export interface CreateQueueRequest {
 }
 
 export interface CreateReminderRequest {
-  expires_at?: Date;
-  remind_at?: Date;
+  expires_at?: Date | string;
+  remind_at?: Date | string;
 }
 
 export interface CreateReminderResponse {
@@ -4596,9 +4606,13 @@ export interface GetBlockedUsersResponse {
    */
   duration: string;
   /**
-   * Array of blocked user object
+   * Blocked users on this page, oldest block first
    */
   blocks: Array<BlockedUserResponse>;
+  /**
+   * Cursor for the next page. Absent on the last page
+   */
+  next?: string;
 }
 
 export interface GetConfigResponse {
@@ -4618,6 +4632,14 @@ export interface GetDraftResponse {
    */
   duration: string;
   draft: DraftResponse;
+}
+
+export interface GetHookEventsResponse {
+  /**
+   * Duration of the request in milliseconds
+   */
+  duration: string;
+  events: Array<HookEvents>;
 }
 
 export interface GetManyMessagesResponse {
@@ -4862,6 +4884,12 @@ export interface HideChannelResponse {
   duration: string;
 }
 
+export interface HookEvents {
+  description: string;
+  name: string;
+  products: Array<string>;
+}
+
 export interface IPContentCountRuleParameters {
   threshold?: number;
   time_window?: string;
@@ -5089,6 +5117,177 @@ export interface ListUserGroupsResponse {
 
 export interface MarkChannelsReadRequest {
   /**
+   * Filter conditions to apply to the query
+   */
+  filter_conditions?: Filters<{
+    app_banned: {
+      type: string;
+      operators: '$eq';
+    };
+
+    archived: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    blocked: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    channel_role: {
+      type: string;
+      operators: '$eq' | '$in';
+    };
+
+    cid: {
+      type: string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    created_at: {
+      type: Date | string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    created_by_id: {
+      type: string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    custom: {
+      type: Record<string, any>;
+      operators:
+        | '$autocomplete'
+        | '$contains'
+        | '$eq'
+        | '$exists'
+        | '$gt'
+        | '$gte'
+        | '$in'
+        | '$lt'
+        | '$lte'
+        | '$q';
+    };
+
+    disabled: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    distinct: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    filter_tags: {
+      type: string;
+      operators: '$eq' | '$in';
+      valueTypes: { $eq: Array<string> };
+    };
+
+    frozen: {
+      type: boolean;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    has_unread: {
+      type: true;
+      operators: '$eq';
+      closedSet: true;
+    };
+
+    hidden: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    id: {
+      type: string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    invite: {
+      type: string;
+      operators: '$eq';
+    };
+
+    joined: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    last_message_at: {
+      type: Date | string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    last_updated: {
+      type: Date | string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    'member.user.name': {
+      type: string;
+      operators: '$autocomplete' | '$eq';
+    };
+
+    member_count: {
+      type: number;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    members: {
+      type: string;
+      operators: '$eq' | '$in';
+      valueTypes: { $eq: Array<string> };
+    };
+
+    message_count: {
+      type: number;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    muted: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    name: {
+      type: string;
+      operators:
+        | '$autocomplete'
+        | '$eq'
+        | '$exists'
+        | '$gt'
+        | '$gte'
+        | '$in'
+        | '$lt'
+        | '$lte'
+        | '$q';
+    };
+
+    pinned: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    team: {
+      type: string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    type: {
+      type: string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    updated_at: {
+      type: Date | string;
+      operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+  }>;
+  /**
    * Map of channel ID to last read message ID
    */
   read_by_channel?: Record<string, string>;
@@ -5173,15 +5372,15 @@ export interface MarkReviewedRequestPayload {
 
 export interface MarkUnreadRequest {
   /**
-   * ID of the message from where the channel is marked unread
+   * ID of the message from where the channel is marked unread. Omit message_id, message_timestamp and thread_id to mark the whole channel soft unread: a dot without a counter
    */
   message_id?: string;
   /**
-   * Timestamp of the message from where the channel is marked unread
+   * Timestamp of the message from where the channel is marked unread. Omit message_id, message_timestamp and thread_id to mark the whole channel soft unread
    */
-  message_timestamp?: Date;
+  message_timestamp?: Date | string;
   /**
-   * Mark a thread unread, specify one of the thread, message timestamp, or message id
+   * Mark a thread unread. Specify at most one of thread_id, message_timestamp, or message_id; omit all three to mark the channel soft unread
    */
   thread_id?: string;
 }
@@ -5740,23 +5939,23 @@ export interface MessagePaginationParams {
   /**
    * The timestamp to get messages with a created_at timestamp greater than
    */
-  created_at_after?: Date;
+  created_at_after?: Date | string;
   /**
    * The timestamp to get messages with a created_at timestamp greater than or equal to
    */
-  created_at_after_or_equal?: Date;
+  created_at_after_or_equal?: Date | string;
   /**
    * The result will be a set of messages, that are both older and newer than the created_at timestamp provided, distributed evenly around the timestamp
    */
-  created_at_around?: Date;
+  created_at_around?: Date | string;
   /**
    * The timestamp to get messages with a created_at timestamp smaller than
    */
-  created_at_before?: Date;
+  created_at_before?: Date | string;
   /**
    * The timestamp to get messages with a created_at timestamp smaller than or equal to
    */
-  created_at_before_or_equal?: Date;
+  created_at_before_or_equal?: Date | string;
   /**
    * The result will be a set of messages, that are both older and newer than the message with the provided ID, and the message with the ID provided will be in the middle of the set
    */
@@ -5849,7 +6048,7 @@ export interface MessageRequest {
   /**
    * Date when pinned message expires
    */
-  pin_expires?: Date | null;
+  pin_expires?: Date | string | null;
   /**
    * Whether message is pinned or not
    */
@@ -5857,7 +6056,7 @@ export interface MessageRequest {
   /**
    * Date when message got pinned
    */
-  pinned_at?: Date | null;
+  pinned_at?: Date | string | null;
   /**
    * Identifier of the poll to include in the message
    */
@@ -7193,6 +7392,10 @@ export interface NotificationMarkUnreadEvent {
   last_read_message_id?: string;
   received_at?: TimestampNS;
   /**
+   * True when the channel was marked unread without a message: an unread dot with no counter
+   */
+  soft_unread?: boolean;
+  /**
    * The team ID
    */
   team?: string;
@@ -7835,7 +8038,7 @@ export interface PushPreferenceInput {
   /**
    * Disable push notifications till a certain time
    */
-  disabled_until?: Date;
+  disabled_until?: Date | string;
   /**
    * Remove the disabled until time. (IE stop snoozing notifications)
    */
@@ -7896,6 +8099,10 @@ export interface PushScheduleResponse {
 }
 
 export interface QueryAppealsRequest {
+  /**
+   * Whether to also return the number of appeals matching the filter (total and capped). Set limit to 0 to get only the count. Not returned for team-scoped moderators, or when the count fails.
+   */
+  include_count?: boolean;
   limit?: number;
   next?: string;
   prev?: string;
@@ -7970,8 +8177,16 @@ export interface QueryAppealsResponse {
    * List of Appeal Items
    */
   items: Array<AppealItemResponse>;
+  /**
+   * Whether more appeals match than are counted exactly (1,000), so total is a lower bound. Returned when include_count is set.
+   */
+  capped?: boolean;
   next?: string;
   prev?: string;
+  /**
+   * Number of appeals matching the filter, returned when include_count is set. When capped is true, at least this many appeals match.
+   */
+  total?: number;
 }
 
 export interface QueryBannedUsersPayload {
@@ -8012,10 +8227,10 @@ export interface QueryBannedUsersPayload {
       operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
     };
   }>;
-  created_at_after?: Date;
-  created_at_after_or_equal?: Date;
-  created_at_before?: Date;
-  created_at_before_or_equal?: Date;
+  created_at_after?: Date | string;
+  created_at_after_or_equal?: Date | string;
+  created_at_before?: Date | string;
+  created_at_before_or_equal?: Date | string;
   /**
    * Whether to exclude expired bans or not
    */
@@ -8385,10 +8600,10 @@ export interface QueryDraftsResponse {
 }
 
 export interface QueryFutureChannelBansPayload {
-  created_at_after?: Date;
-  created_at_after_or_equal?: Date;
-  created_at_before?: Date;
-  created_at_before_or_equal?: Date;
+  created_at_after?: Date | string;
+  created_at_after_or_equal?: Date | string;
+  created_at_before?: Date | string;
+  created_at_before_or_equal?: Date | string;
   /**
    * Whether to exclude expired bans or not
    */
@@ -8428,10 +8643,10 @@ export interface QueryFutureChannelBansResponse {
 
 export interface QueryMembersPayload {
   type: string;
-  created_at_after?: Date;
-  created_at_after_or_equal?: Date;
-  created_at_before?: Date;
-  created_at_before_or_equal?: Date;
+  created_at_after?: Date | string;
+  created_at_after_or_equal?: Date | string;
+  created_at_before?: Date | string;
+  created_at_before_or_equal?: Date | string;
   id?: string;
   limit?: number;
   offset?: number;
@@ -9783,7 +9998,7 @@ export interface ReactionRequest {
   /**
    * Date/time of creation
    */
-  created_at?: Date;
+  created_at?: Date | string;
   /**
    * Reaction score. If not specified reaction has score of 1
    */
@@ -9791,7 +10006,7 @@ export interface ReactionRequest {
   /**
    * Date/time of the last update
    */
-  updated_at?: Date;
+  updated_at?: Date | string;
   custom?: CustomReactionData;
 }
 
@@ -9893,6 +10108,7 @@ export interface ReadStateResponse {
   last_delivered_at?: TimestampNS;
   last_delivered_message_id?: string;
   last_read_message_id?: string;
+  soft_unread?: boolean;
 }
 
 export interface RejectAppealRequestPayload {
@@ -10429,9 +10645,17 @@ export interface ScheduledMessageChannelResponse {
    */
   id: string;
   /**
+   * Number of members of the channel. 0 when the channel is deleted
+   */
+  member_count: number;
+  /**
    * Channel type
    */
   type: string;
+  /**
+   * Up to 4 members of the channel, oldest first. Empty when the channel is deleted
+   */
+  members: Array<ChannelMemberResponse>;
   /**
    * Channel image, from its custom data
    */
@@ -10739,7 +10963,7 @@ export interface SearchAllChannelsSection {
    */
   next?: string;
   /**
-   * Channels the caller is a member of whose name starts with the query, in the same shape as the query channels endpoint's results but without messages or members
+   * Channels the caller is a member of whose name starts with the query, in the same shape as the query channels endpoint's results, without messages and with up to 4 members, oldest first. channel.member_count is the channel's total member count
    */
   channels?: Array<ChannelStateResponseFields>;
   error?: SearchAllSectionError;
@@ -11255,7 +11479,7 @@ export interface SendMessageRequest {
   /**
    * When set to a future time, the message is not sent now: it is stored and sent at that time (UTC), rounded up to the first whole minute that is at least 1 minute from now, never earlier than requested. The response then carries scheduled_message with the rounded time. Must be at most the app's maximum lead time (120 days by default) from now. A time that is now or in the past sends the message now as if scheduled_at was not set, unless the request's message ID belongs to a scheduled message that was canceled or already sent. Slash commands cannot be scheduled
    */
-  scheduled_at?: Date;
+  scheduled_at?: Date | string;
   skip_enrich_url?: boolean;
   skip_push?: boolean;
 }
@@ -11332,7 +11556,7 @@ export interface SharedLocation {
   latitude: number;
   longitude: number;
   created_by_device_id?: string;
-  end_at?: Date;
+  end_at?: Date | string;
 }
 
 export interface SharedLocationResponse {
@@ -11597,7 +11821,7 @@ export interface SyncRequest {
   /**
    * Date from which synchronization should happen
    */
-  last_sync_at: Date;
+  last_sync_at: Date | string;
   /**
    * List of channel CIDs to sync
    */
@@ -11926,7 +12150,7 @@ export interface TruncateChannelRequest {
   /**
    * Truncate channel data up to `truncated_at`. The system message (if provided) creation time is always greater than `truncated_at`
    */
-  truncated_at?: Date;
+  truncated_at?: Date | string;
   /**
    * List of member IDs to hide message history for. If empty, truncates the channel for all members
    */
@@ -12097,7 +12321,7 @@ export interface UnreadCountsChannel {
    */
   channel_id: string;
   /**
-   * Whether the channel has messages newer than the user's last read. Large channels have no unread_count and only report this.
+   * Whether the channel counts as unread for the user: it has messages newer than the user's last read, or the user marked it unread without a message (soft_unread). It is true for soft-unread channels even though unread_count is 0. Large channels have no unread_count and only report this.
    */
   has_unread: boolean;
   /**
@@ -12108,6 +12332,10 @@ export interface UnreadCountsChannel {
    * The number of unread messages inside the channel.
    */
   unread_count: number;
+  /**
+   * True when the user marked the channel unread without a message. unread_count stays 0, and the channel adds 1 to total_unread_count; clients should key off has_unread and this field rather than unread_count > 0.
+   */
+  soft_unread?: boolean;
 }
 
 export interface UnreadCountsChannelType {
@@ -12150,6 +12378,10 @@ export interface UpdateBlockListRequest {
   is_plural_check_enabled?: boolean;
   is_substring_matching_enabled?: boolean;
   team?: string;
+  /**
+   * For regex block lists, reject any rule that matches 50% or more of a built-in sample dataset as too broad
+   */
+  validate?: boolean;
   /**
    * List of words to block
    */
@@ -12203,7 +12435,7 @@ export interface UpdateChannelRequest {
   /**
    * If set, hides channel's history before this time when adding new members. Takes precedence over `hide_history` when both are provided. Must be in RFC3339 format (e.g., "2024-01-01T10:00:00Z") and in the past.
    */
-  hide_history_before?: Date;
+  hide_history_before?: Date | string;
   /**
    * Set to `true` to reject the invite
    */
@@ -12266,7 +12498,7 @@ export interface UpdateLiveLocationRequest {
   /**
    * Time when the live location expires
    */
-  end_at?: Date;
+  end_at?: Date | string;
   /**
    * Latitude coordinate
    */
@@ -12421,8 +12653,8 @@ export interface UpdateQueueRequest {
 }
 
 export interface UpdateReminderRequest {
-  expires_at?: Date;
-  remind_at?: Date;
+  expires_at?: Date | string;
+  remind_at?: Date | string;
 }
 
 export interface UpdateReminderResponse {
@@ -12437,7 +12669,7 @@ export interface UpdateScheduledMessageRequest {
   /**
    * New send time (UTC). Must be in the future and at most the app's maximum lead time from now. Rounded up to the first whole minute that is at least 1 minute from now, never earlier than requested. Resending the stored time leaves it unchanged
    */
-  scheduled_at?: Date;
+  scheduled_at?: Date | string;
   /**
    * Message data for creating or updating a message
    */

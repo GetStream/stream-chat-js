@@ -24,6 +24,7 @@ import { MessageOperationStatePolicy } from './MessageOperationStatePolicy';
 import { toRescheduledMessagePayload } from '../scheduledMessages/composition';
 import { SCHEDULED_MESSAGE_STATUS } from '../scheduledMessages/constants';
 import { persistScheduledMessage } from '../scheduledMessages/persistence';
+import { markQueuedRequestError } from '../offline-support/queuedRequestError';
 import { chatLoggerSystem } from '../logger';
 import {
   getScheduledOperationMessage,
@@ -467,12 +468,13 @@ export class MessageOperations {
       });
       return response;
     } catch (error) {
-      await this.scheduledPolicy.failure({
+      const queued = await this.scheduledPolicy.failure({
         error,
         kind,
         optimistic,
         scheduledMessageId: id,
       });
+      if (queued) markQueuedRequestError(error);
       throw error;
     } finally {
       if (id) store.unlink(id, holder);

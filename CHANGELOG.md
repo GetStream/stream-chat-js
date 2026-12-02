@@ -1,3 +1,29 @@
+## [10.5.0](https://github.com/GetStream/stream-chat-js/compare/v10.4.0...v10.5.0) (2026-12-02)
+
+### Bug Fixes
+
+* **deps:** bump @stream-io/state-store to 1.3.1 ([#2053](https://github.com/GetStream/stream-chat-js/issues/2053)) ([511a152](https://github.com/GetStream/stream-chat-js/commit/511a152a4a93451cd3c9491b74fcc8a5baee5214))
+
+### Features
+
+* **scheduledMessages:** tell requests queued offline from failed ones ([#2054](https://github.com/GetStream/stream-chat-js/issues/2054)) ([bd2c21d](https://github.com/GetStream/stream-chat-js/commit/bd2c21d6e23510d913dc23da75cafcd4891e533c)), closes [#2051](https://github.com/GetStream/stream-chat-js/issues/2051) [#4033](https://github.com/GetStream/stream-chat-js/issues/4033)
+
+## [10.4.0](https://github.com/GetStream/stream-chat-js/compare/v10.3.1...v10.4.0) (2026-12-01)
+
+### Bug Fixes
+
+* **ChannelPaginator:** keep hasMoreTail false when recovery reaches the end of the list ([#2046](https://github.com/GetStream/stream-chat-js/issues/2046)) ([d164a78](https://github.com/GetStream/stream-chat-js/commit/d164a7828c8b294ec6e8f456664169e9583cf749))
+* **client:** preserve queryChannels defaults when options are undefined (REACT-1593) ([#2036](https://github.com/GetStream/stream-chat-js/issues/2036)) ([84666de](https://github.com/GetStream/stream-chat-js/commit/84666de665061dea6dd4da9f239c9ec702e5eacd))
+* **MessageComposer:** skip mention queries whose $autocomplete has no letter or digit ([#2047](https://github.com/GetStream/stream-chat-js/issues/2047)) ([df27ce7](https://github.com/GetStream/stream-chat-js/commit/df27ce7ddcc36f3769859f00b8875ebc5a53c2d8))
+* **scheduled-messages:** reject stale copies in the scheduled message lists (CHA-5934) ([#2035](https://github.com/GetStream/stream-chat-js/issues/2035)) ([65c8ac5](https://github.com/GetStream/stream-chat-js/commit/65c8ac5639f8d53dac774a5888948446b9f729de))
+* unban user v2 now also support remove_future_channels_ban ([#2011](https://github.com/GetStream/stream-chat-js/issues/2011)) ([c93795f](https://github.com/GetStream/stream-chat-js/commit/c93795ffb91f88ddb7071dd3e2fc2ed2dd1bce6f))
+
+### Features
+
+* add transcribeMessage for on-demand voice transcription ([#2044](https://github.com/GetStream/stream-chat-js/issues/2044)) ([5b5b41f](https://github.com/GetStream/stream-chat-js/commit/5b5b41f274d6368392afb879af28212d365401a5))
+* allow scheduling a message with a shared location ([#2016](https://github.com/GetStream/stream-chat-js/issues/2016)) ([10d338e](https://github.com/GetStream/stream-chat-js/commit/10d338e19d389daffbc6ec166ffb354a324b9862))
+* **scheduledMessages:** reschedule, optimistic updates and offline support ([#2051](https://github.com/GetStream/stream-chat-js/issues/2051)) ([7ffa6ee](https://github.com/GetStream/stream-chat-js/commit/7ffa6ee2b2c3c150c29e411b8c8915b52b66b793)), closes [#1990](https://github.com/GetStream/stream-chat-js/issues/1990)
+
 ## [10.3.1](https://github.com/GetStream/stream-chat-js/compare/v10.3.0...v10.3.1) (2026-11-25)
 
 ### Bug Fixes
