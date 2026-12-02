@@ -6,10 +6,10 @@ import type { MessagePaginationParams, TimestampNS } from '../../types';
  * `PinnedMessagePaginationOptions` are both assignable to it (`offset` is for pinned messages).
  */
 type LinearPaginationQueryShape = {
-  created_at_after?: Date;
-  created_at_after_or_equal?: Date;
-  created_at_before?: Date;
-  created_at_before_or_equal?: Date;
+  created_at_after?: Date | string;
+  created_at_after_or_equal?: Date | string;
+  created_at_before?: Date | string;
+  created_at_before_or_equal?: Date | string;
   id_gt?: string;
   id_gte?: string;
   id_lt?: string;

@@ -17,6 +17,8 @@ import type {
   ReactionFilters,
   ReactionResponse,
   ReadStateResponse,
+  ScheduledMessageQueryStatus,
+  ScheduledMessageResponse,
   SortParamRequest,
   TimestampNS,
   UserResponse,
@@ -161,6 +163,25 @@ export type DBGetMessageMarksType = {
   limit?: number;
 };
 
+export type DBUpsertScheduledMessagesType = {
+  /** Stored with their message, which goes in the messages table marked as scheduled. */
+  scheduledMessages: ScheduledMessageResponse[];
+  execute?: boolean;
+};
+
+export type DBGetScheduledMessagesType = {
+  /** Only this channel's, when given. */
+  cid?: string;
+  /** Only these statuses, when given. Sent and canceled messages are never stored. */
+  statuses?: ScheduledMessageQueryStatus[];
+  limit?: number;
+};
+
+export type DBDeleteScheduledMessagesType = {
+  ids: string[];
+  execute?: boolean;
+};
+
 export type DBDeletePendingTaskType = {
   id: number;
 };
@@ -277,6 +298,18 @@ export interface OfflineDBApi {
   getMessageMarks: (
     options: DBGetMessageMarksType,
   ) => Promise<MessageMarkWithUserResponse[] | null>;
+  /** Stores scheduled messages, skipping those whose channel is not stored. */
+  upsertScheduledMessages: (
+    options: DBUpsertScheduledMessagesType,
+  ) => Promise<ExecuteBatchDBQueriesType>;
+  /** The stored scheduled messages, earliest `scheduled_at` first. */
+  getScheduledMessages: (
+    options: DBGetScheduledMessagesType,
+  ) => Promise<ScheduledMessageResponse[] | null>;
+  /** Deletes scheduled messages with their message. */
+  deleteScheduledMessages: (
+    options: DBDeleteScheduledMessagesType,
+  ) => Promise<ExecuteBatchDBQueriesType>;
   executeSqlBatch: (queries: ExecuteBatchDBQueriesType) => Promise<unknown>;
   addPendingTask: (task: PendingTask) => Promise<() => Promise<void>>;
   getPendingTasks: (conditions?: DBGetPendingTasksType) => Promise<PendingTask[]>;
@@ -317,6 +350,10 @@ export type PendingTaskTypes = {
   sendMessageMark: 'send-message-mark';
   createDraft: 'create-draft';
   deleteDraft: 'delete-draft';
+  scheduleMessage: 'schedule-message';
+  updateScheduledMessage: 'update-scheduled-message';
+  deleteScheduledMessage: 'delete-scheduled-message';
+  sendScheduledMessageNow: 'send-scheduled-message-now';
 };
 
 /**
@@ -334,10 +371,14 @@ export type QueueableOperationSignatures = {
   'delete-draft': Channel['_deleteDraft'];
   'delete-message': StreamChat['deleteMessage'];
   'delete-reaction': StreamChat['deleteReaction'];
+  'delete-scheduled-message': StreamChat['deleteScheduledMessage'];
+  'schedule-message': Channel['sendMessage'];
   'send-message': Channel['sendMessage'];
   'send-message-mark': StreamChat['createMessageMark'];
   'send-reaction': StreamChat['sendReaction'];
+  'send-scheduled-message-now': StreamChat['sendScheduledMessageNow'];
   'update-message': StreamChat['updateMessage'];
+  'update-scheduled-message': StreamChat['updateScheduledMessage'];
 };
 
 export type QueueableType = keyof QueueableOperationSignatures;

@@ -146,6 +146,17 @@ export type MentionSuggestionFactoryMapperOverrides = {
   [TMentionType in MentionType]?: MentionSuggestionFactoryMapper<TMentionType>;
 };
 
+// The API rejects an `$autocomplete` value with no letter or digit (400).
+const hasInvalidAutocomplete = (filters: unknown): boolean => {
+  if (Array.isArray(filters)) return filters.some(hasInvalidAutocomplete);
+  if (!filters || typeof filters !== 'object') return false;
+  return Object.entries(filters).some(([key, value]) =>
+    key === '$autocomplete'
+      ? typeof value === 'string' && !/[\p{L}\p{N}]/u.test(value)
+      : hasInvalidAutocomplete(value),
+  );
+};
+
 const hasOwnCapability = (ownCapabilities: string[] | undefined, capability: string) =>
   ownCapabilities?.includes(capability) ?? false;
 
@@ -586,6 +597,7 @@ export class MentionsSearchSource extends BaseSearchSource<MentionSuggestion> {
     queryOptions: SearchQueryOptions = {},
   ) => {
     const { filters, sort, options } = this.prepareQueryUsersParams(searchQuery, offset);
+    if (hasInvalidAutocomplete(filters)) return [];
     const { users } = await this.client.queryUsers(
       {
         payload: {
@@ -608,6 +620,7 @@ export class MentionsSearchSource extends BaseSearchSource<MentionSuggestion> {
       searchQuery,
       offset,
     );
+    if (hasInvalidAutocomplete(filters)) return [];
     const response = await this.channel.queryMembers(
       {
         payload: {

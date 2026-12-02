@@ -79,6 +79,8 @@ import { NotificationManager } from './notifications';
 import { MessageMarkManager } from './messageMarks';
 import { ReminderManager } from './reminders';
 import { ScheduledMessagePaginatorsManager } from './scheduledMessages';
+import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
+import type { LocalScheduledMessage } from './scheduledMessages/types';
 import type { AbstractOfflineDB } from './offline-support';
 import { FixedSizeQueueCache } from './utils/FixedSizeQueueCache';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
@@ -95,7 +97,6 @@ import type {
   GetApplicationResponse as Gen_GetApplicationResponse,
   MarkDeliveredRequest as Gen_MarkDeliveredRequest,
   ImageUploadRequest,
-  ScheduledMessageResponse,
   WSAuthMessage,
   WSEvent,
 } from './gen/models';
@@ -168,7 +169,7 @@ export class StreamChat extends ChatApi {
   /** Scheduled message lists the integrator registers; a channel's own list is on the channel. */
   scheduledMessagePaginators: ScheduledMessagePaginatorsManager;
   /** One canonical copy of each listed scheduled message, shared by every scheduled message list. */
-  scheduledMessageStore: EntityStore<ScheduledMessageResponse>;
+  scheduledMessageStore: EntityStore<LocalScheduledMessage>;
   /**
    * Client-global store with one canonical copy of each message. The channel and thread paginators
    * read and write messages through it, so a message held in several of them stays consistent.
@@ -334,7 +335,7 @@ export class StreamChat extends ChatApi {
     this.messageStore = new EntityStore<LocalMessage>({
       getEntityId: (message) => message.id,
     });
-    this.scheduledMessageStore = new EntityStore<ScheduledMessageResponse>({
+    this.scheduledMessageStore = new EntityStore<LocalScheduledMessage>({
       getEntityId: ({ id }) => id,
     });
     this.channelManager = new ChannelManager({ client: this });
@@ -1499,24 +1500,18 @@ export class StreamChat extends ChatApi {
         method: 'deleteHiddenMessages',
       });
     }
+    this.offlineDb?.executeQuerySafely(
+      (db) => storeQueriedChannelsScheduledMessages(db, channels ?? []),
+      { method: 'storeQueriedChannelsScheduledMessages' },
+    );
 
     const hydratedChannels = this.hydrateChannels(
       channels,
       stateOptions,
       options,
       headIntervalItemIdsAtRequestByCid,
+      scheduledMessageIdsAtRequestByCid,
     );
-    // Absent from every channel past 100 in total: the lists keep what they hold rather than each
-    // sending a query.
-    for (const { channel, scheduled_messages } of channels ?? []) {
-      if (!channel || !scheduled_messages) continue;
-      this.channelManager
-        .get(channel.cid)
-        ?.hydrateScheduledMessages(
-          scheduled_messages,
-          scheduledMessageIdsAtRequestByCid.get(channel.cid),
-        );
-    }
 
     if (stateOptions.withResponse) {
       return {
@@ -1572,6 +1567,7 @@ export class StreamChat extends ChatApi {
     stateOptions: ChannelStateOptions = {},
     queryChannelsOptions?: ChannelOptions,
     headIntervalItemIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
+    scheduledMessageIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
   ) {
     const { offlineMode = false } = stateOptions;
     const channels: Channel[] = [];
@@ -1630,6 +1626,13 @@ export class StreamChat extends ChatApi {
       // An active channel takes the response's members, read state and pinned messages as well:
       // they are newer than the ones it holds.
       c._initializeState(channelState);
+
+      if (channelState.scheduled_messages) {
+        c.hydrateScheduledMessages(
+          channelState.scheduled_messages,
+          scheduledMessageIdsAtRequestByCid?.get(c.cid),
+        );
+      }
       // from the read state the response brought, as `channel.watch()` does
       if (placedFirstPage) c.messagePaginator.seedUnreadSnapshot();
       // Unless the newest page was placed, which brings the interval up to date, the head interval
@@ -1734,10 +1737,11 @@ export class StreamChat extends ChatApi {
   /**
    * Revokes a global ban, or a channel ban when `options.type` and `options.id` name a channel.
    *
-   * Goes through V2 `client.moderation.unban()`. The one exception is
-   * `remove_future_channels_ban`, which that endpoint does not accept, so a call with it set still
-   * goes to v1 `DELETE /moderation/ban`. `shadow` is accepted for compatibility but ignored: the
-   * server lifts whichever ban is in place, shadow or not, on both endpoints.
+   * Goes through V2 `client.moderation.unban()`. `shadow` is accepted for compatibility but ignored:
+   * the server lifts whichever ban is in place, shadow or not. With `remove_future_channels_ban`,
+   * the future channels ban is removed too: the channel creator's when a channel is named (where
+   * `channel.banUser` with `ban_from_future_channels` keys it), otherwise the caller's, and then
+   * only the future channels ban is removed.
    *
    * @param targetUserId - The user to unban.
    * @param options - Unban options (optional).
@@ -1748,18 +1752,11 @@ export class StreamChat extends ChatApi {
     options?: UnBanUserOptions,
   ): Promise<APIResponse> {
     const { id, remove_future_channels_ban, type } = options ?? {};
-    const target_user_id = options?.target_user_id ?? targetUserId;
-
-    if (remove_future_channels_ban) {
-      return await this.api.delete<APIResponse>(this.baseURL + '/moderation/ban', {
-        ...options,
-        target_user_id,
-      });
-    }
 
     return await this.moderation.unban({
-      target_user_id,
+      target_user_id: options?.target_user_id ?? targetUserId,
       channel_cid: type && id ? `${type}:${id}` : undefined,
+      remove_future_channels_ban,
     });
   }
 
