@@ -848,7 +848,7 @@ describe('MessageComposer scheduled messages', () => {
           localMetadata: expect.objectContaining({ pending: true }),
         }),
       ]);
-      expect(addError).toHaveBeenCalledTimes(1);
+      expect(addError).not.toHaveBeenCalled();
     });
 
     it('closes an edit that is queued, leaving it applied to its row', async () => {
@@ -856,6 +856,7 @@ describe('MessageComposer scheduled messages', () => {
       const scheduledMessage = generateScheduledMessage();
       channel.scheduledMessagesPaginator.hydrate([scheduledMessage]);
       const { tasks } = goOffline(client);
+      const addError = vi.spyOn(client.notifications, 'addError');
       await composer.editScheduledMessage(scheduledMessage);
       composer.textComposer.setText('edited offline');
 
@@ -876,6 +877,7 @@ describe('MessageComposer scheduled messages', () => {
           message: expect.objectContaining({ text: 'edited offline' }),
         }),
       ]);
+      expect(addError).not.toHaveBeenCalled();
     });
   });
 
