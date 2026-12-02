@@ -2359,6 +2359,7 @@ describe('ChannelManager', () => {
       client.dispatchEvent({
         channel_id: channel.id,
         channel_type: channel.type,
+        channel: { last_message_at: convertDateToTimestamp(at(1)) },
         cid: channel.cid,
         created_at: convertDateToTimestamp(new Date()),
         rewind: {

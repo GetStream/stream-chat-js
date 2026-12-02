@@ -191,7 +191,7 @@ const channelTruncatedHandler: LabeledEventHandler<EventHandlerContext> = {
 
 // A rewind moves the channel's latest message and `last_message_at` back and can lower its unread
 // count. The channel removes the hidden messages it holds before this runs, so the sort keys are the
-// new ones; a watched channel is routed again once its reload has refreshed the read state.
+// new ones.
 const channelRewoundHandler: LabeledEventHandler<EventHandlerContext> = {
   handle: reinsertItem,
   id: 'ChannelManager:default-handler:channel.rewound',

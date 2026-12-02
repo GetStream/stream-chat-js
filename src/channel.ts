@@ -229,6 +229,7 @@ export class Channel extends ChannelApi {
   lastKeyStroke?: Date;
   lastTypingEvent: Date | null;
   isTyping: boolean;
+  /** Reentrancy guard for {@link Channel.reload}. */
   private _reloading = false;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
