@@ -1520,6 +1520,22 @@ describe('MessagePaginator', () => {
       expect(paginator.rewind({ after: at(1), upTo: at(5) }).removedFromHead).toBe(true);
     });
 
+    it('tells whether the newest interval still holds a server-confirmed message', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [
+        messageAt('m1', 1),
+        messageAt('failed', 2, { status: 'failed' } as Partial<MessageResponse>),
+        messageAt('m3', 3),
+      ]);
+
+      expect(paginator.rewind({ after: at(1), upTo: at(5) }).serverMessageLeft).toBe(
+        true,
+      );
+      expect(paginator.rewind({ after: null, upTo: at(5) }).serverMessageLeft).toBe(
+        false,
+      );
+    });
+
     it('takes `after` as the latest message time, and none when every message was hidden', () => {
       const paginator = new MessagePaginator({ channel, itemIndex });
       loadMessages(paginator, [messageAt('m3', 3), messageAt('m4', 4)]);

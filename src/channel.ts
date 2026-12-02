@@ -2796,7 +2796,8 @@ export class Channel extends ChannelApi {
           after: event.channel?.last_message_at,
           upTo: event.rewind.created_at,
         };
-        const { removed, removedFromHead } = this.messagePaginator.rewind(range);
+        const { removed, removedFromHead, serverMessageLeft } =
+          this.messagePaginator.rewind(range);
         this.pinnedMessagesPaginator.rewind(range);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
@@ -2805,7 +2806,7 @@ export class Channel extends ChannelApi {
           // reload would start one, so only when every loaded message was hidden is the newest page queried.
           if (
             removedFromHead &&
-            !this.messagePaginator.latestMessage &&
+            !serverMessageLeft &&
             event.channel?.last_message_at != null
           ) {
             runDetached(

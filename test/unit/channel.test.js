@@ -2622,6 +2622,30 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.messagePaginator.latestMessage?.id).toBe('m2');
 		});
 
+		it('queries the newest page, keeping the unsent message, when only it is left', async () => {
+			seedLatestWindow(channel, [
+				msg('m3', 3),
+				{ ...msg('failed', 4), status: 'failed' },
+			]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
+				generateChannel({
+					channel: { id: channel.id, type: channel.type },
+					messages: [msg('m1', 1), msg('m2', 2)],
+				}),
+			);
+
+			channel._handleChannelEvent(notificationEvent());
+
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() =>
+				expect(channel.messagePaginator.items.map((m) => m.id)).toEqual([
+					'm1',
+					'm2',
+					'failed',
+				]),
+			);
+		});
+
 		it('does not query when the rewind left no visible message', () => {
 			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
 			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
