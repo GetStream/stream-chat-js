@@ -2504,6 +2504,75 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.state.read[user.id].unread_messages).toBe(1);
 		});
 
+		it('keeps the unread snapshot for the messages the rewind did not hide', () => {
+			seedLatestWindow(channel, [msg('m0', 0), msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
+			channel.state.read = {
+				[user.id]: {
+					user: { id: user.id },
+					last_read: convertDateToTimestamp(at(3)),
+					last_read_message_id: 'm3',
+					unread_messages: 0,
+				},
+			};
+			// opened with 3 unread, then marked read
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(0)),
+				lastReadMessageId: 'm0',
+				unreadCount: 3,
+			});
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(0)),
+				lastReadMessageId: 'm0',
+				unreadCount: 2,
+			});
+		});
+
+		it('clears snapshot IDs that point at a hidden message', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: 'm3',
+				lastReadAt: convertDateToTimestamp(at(2)),
+				lastReadMessageId: 'm2',
+				unreadCount: 1,
+			});
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).toEqual({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(2)),
+				lastReadMessageId: 'm2',
+				unreadCount: 0,
+			});
+		});
+
+		it('does not count soft-deleted hidden messages out of the unread snapshot', () => {
+			seedLatestWindow(channel, [
+				msg('m1', 1),
+				msg('m2', 2),
+				msg('m3', 3, { type: 'deleted', deleted_at: at(3).toISOString() }),
+				msg('m4', 4),
+			]);
+			channel.messagePaginator.setUnreadSnapshot({
+				firstUnreadMessageId: null,
+				lastReadAt: convertDateToTimestamp(at(1)),
+				lastReadMessageId: 'm1',
+				unreadCount: 2,
+			});
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			// m2 and m4 were the unread ones; only m4 is hidden
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
+			).toBe(1);
+		});
+
 		it('deletes the hidden messages from the offline DB', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
 			const hardDeleteMessages = vi.fn().mockResolvedValue([]);
@@ -2546,6 +2615,35 @@ describe('Channel _handleChannelEvent', function () {
 			// the user's total unread count across channels
 			unread_count: 41,
 			...overrides,
+		});
+
+		it('queries the newest page without watching when every loaded message was hidden', async () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockResolvedValue(
+				generateChannel({
+					channel: { id: channel.id, type: channel.type },
+					messages: [msg('m1', 1), msg('m2', 2)],
+				}),
+			);
+
+			channel._handleChannelEvent(notificationEvent());
+
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+			expect(getOrCreate.mock.calls[0][0]).toMatchObject({ state: true, watch: false });
+			await vi.waitFor(() =>
+				expect(channel.messagePaginator.items.map((m) => m.id)).toEqual(['m1', 'm2']),
+			);
+			expect(channel.messagePaginator.latestMessage?.id).toBe('m2');
+		});
+
+		it('does not query when the rewind left no visible message', () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
+
+			channel._handleChannelEvent(notificationEvent({ channel: {} }));
+
+			expect(channel.messagePaginator.items).toEqual([]);
+			expect(getOrCreate).not.toHaveBeenCalled();
 		});
 
 		it('removes the hidden messages without querying the channel', () => {

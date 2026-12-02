@@ -592,11 +592,45 @@ export class MessagePaginator extends MessageIntervalPaginator {
     });
   }
 
-  /** Also takes `after`, the newest message still visible, as the channel's latest message time. */
+  /**
+   * Also takes `after`, the newest message still visible, as the channel's latest message time, and
+   * takes the removed messages out of the unread snapshot (see {@link forgetInUnreadSnapshot}).
+   */
   rewind(params: Parameters<MessageIntervalPaginator['rewind']>[0]) {
     const result = super.rewind(params);
     this.setQueriedLatestMessageAt(params.after ?? null);
+    this.forgetInUnreadSnapshot(result.removed);
     return result;
+  }
+
+  /**
+   * Keeps the unread snapshot for the messages that remain: an ID pointing at a removed message is
+   * cleared, and the count loses the removed messages it counted (newer than `lastReadAt` and
+   * counted as unread, soft-deleted ones aside, as for the own unread count).
+   */
+  private forgetInUnreadSnapshot(removed: LocalMessage[]) {
+    if (!removed.length) return;
+    const { firstUnreadMessageId, lastReadAt, lastReadMessageId, unreadCount } =
+      this.unreadStateSnapshot.getLatestValue();
+    const removedIds = new Set(removed.map(({ id }) => id));
+    const removedUnread =
+      lastReadAt == null
+        ? 0
+        : removed.filter(
+            (message) =>
+              message.type !== 'deleted' &&
+              message.created_at > lastReadAt &&
+              this.channel._countMessageAsUnread(message),
+          ).length;
+    this.setUnreadSnapshot({
+      firstUnreadMessageId:
+        firstUnreadMessageId && removedIds.has(firstUnreadMessageId)
+          ? null
+          : firstUnreadMessageId,
+      lastReadMessageId:
+        lastReadMessageId && removedIds.has(lastReadMessageId) ? null : lastReadMessageId,
+      unreadCount: Math.max(0, unreadCount - removedUnread),
+    });
   }
 
   /**

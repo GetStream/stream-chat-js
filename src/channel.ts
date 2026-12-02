@@ -2799,8 +2799,25 @@ export class Channel extends ChannelApi {
         this.pinnedMessagesPaginator.rewind(range);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
-        // A reload would watch the channel for a member who is not watching it.
-        if (event.type !== 'channel.rewound') break;
+        if (event.type !== 'channel.rewound') {
+          // `notification.channel_rewound` reaches members on their own connection, without a watch. A
+          // reload would start one, so only when every loaded message was hidden is the newest page queried.
+          if (
+            removedFromHead &&
+            !this.messagePaginator.latestMessage &&
+            event.channel?.last_message_at != null
+          ) {
+            runDetached(
+              this.runChannelQuery(
+                { state: true, watch: false, presence: false },
+                undefined,
+                { placeMessages: true },
+              ),
+              { context: 'channelRewound' },
+            );
+          }
+          break;
+        }
         if (this._reloading) {
           // the running reload's request may predate the rewind and bring hidden messages back
           this._reloadAgain = true;
