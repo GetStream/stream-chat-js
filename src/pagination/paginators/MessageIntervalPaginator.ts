@@ -38,6 +38,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   formatMessage,
   generateUUIDv4,
+  isServerConfirmedMessage,
   isThreadOnlyReply,
   toDeletedMessage,
 } from '../../utils';
@@ -1599,11 +1600,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    * an unsent message is never mistaken for a hard delete.
    */
   protected isServerConfirmedMessage(message: LocalMessage): boolean {
-    return (
-      message.status !== 'sending' &&
-      message.status !== 'failed' &&
-      message.type !== 'error'
-    );
+    return isServerConfirmedMessage(message);
   }
 
   /**

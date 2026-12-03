@@ -2065,6 +2065,7 @@ describe('OfflineSupportApi', () => {
             cid: 'messaging:rewound',
             after: lastMessageAt,
             upTo: rewoundAt,
+            keepMessageIds: [],
             execute: false,
           });
           expect(offlineDb.upsertChannelData).toHaveBeenCalledWith({
@@ -2090,6 +2091,32 @@ describe('OfflineSupportApi', () => {
           ];
           expect(offlineDb.executeSqlBatch).toHaveBeenCalledWith(queries);
           expect(result).toEqual(queries);
+        });
+
+        it("keeps the channel's unsent messages, which the rewind keeps in memory", async () => {
+          const cid = 'messaging:rewound';
+          const message = (id: string, overrides: Partial<LocalMessage>) =>
+            ({
+              id,
+              cid,
+              created_at: rewoundAt,
+              status: 'received',
+              type: 'regular',
+              ...overrides,
+            }) as LocalMessage;
+          [
+            message('failed', { status: 'failed' }),
+            message('sending', { status: 'sending' }),
+            message('error', { type: 'error' }),
+            message('confirmed', {}),
+            message('failed-elsewhere', { cid: 'messaging:other', status: 'failed' }),
+          ].forEach((item) => client.messageStore.upsert(item));
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent(cid) });
+
+          expect(
+            offlineDb.deleteMessagesForChannelInRange.mock.calls[0][0].keepMessageIds,
+          ).toEqual(['failed', 'sending', 'error']);
         });
 
         it('stores no read for a channel that is not loaded', async () => {

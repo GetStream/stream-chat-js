@@ -850,6 +850,15 @@ export const isThreadOnlyReply = (
   message: Pick<LocalMessage | MessageResponse, 'parent_id' | 'show_in_channel'>,
 ) => !!message.parent_id && !message.show_in_channel;
 
+/**
+ * Whether the server has the message. Optimistic (`sending`), `failed` and client-side `error`
+ * messages exist only on this client.
+ */
+export const isServerConfirmedMessage = (
+  message: Pick<LocalMessage, 'status' | 'type'>,
+) =>
+  message.status !== 'sending' && message.status !== 'failed' && message.type !== 'error';
+
 export const isBlockedMessage = (message: LocalMessage) =>
   message.type === 'error' && message.moderation?.action === 'remove';
 

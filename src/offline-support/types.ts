@@ -233,6 +233,8 @@ export type DBDeleteMessagesForChannelInRangeType = {
   after?: TimestampNS | null;
   /** Messages created at or before it are deleted (unix nanoseconds). */
   upTo: TimestampNS;
+  /** Messages kept even inside the range: the unsent ones, which the server never had. */
+  keepMessageIds?: string[];
   execute?: boolean;
 };
 

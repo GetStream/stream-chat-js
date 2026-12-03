@@ -28,6 +28,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   channelTracksReadLocally,
   formatMessage,
+  isServerConfirmedMessage,
   isThreadOnlyReply,
   runDetached,
 } from '../utils';
@@ -183,7 +184,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
   /**
    * Deletes a channel's messages created in a range, as a rewind hides them, cascading to their
-   * reactions.
+   * reactions. The messages in `keepMessageIds` stay.
    */
   abstract deleteMessagesForChannelInRange: OfflineDBApi['deleteMessagesForChannelInRange'];
 
@@ -915,6 +916,11 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
         cid,
         after: channel.last_message_at,
         upTo: rewind.created_at,
+        // the rewind keeps unsent messages in memory, as the server never had them
+        keepMessageIds: this.client.messageStore
+          .values()
+          .filter((message) => message.cid === cid && !isServerConfirmedMessage(message))
+          .map(({ id }) => id),
         execute: false,
       })),
       ...(await this.upsertChannelData({ channel, execute: false })),
