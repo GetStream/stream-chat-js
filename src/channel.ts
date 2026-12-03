@@ -231,8 +231,11 @@ export class Channel extends ChannelApi {
   isTyping: boolean;
   /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
-  /** Set by a rewind during a reload, whose request may predate it: reload once more after it. */
-  private _rewoundDuringReload = false;
+  /**
+   * Set by a rewind while a query of the channel was in flight, whose response may predate it: once
+   * no query is left, a watched channel reloads and an unwatched one queries its newest page.
+   */
+  private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1735,11 +1738,8 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
-      if (this._rewoundDuringReload) {
-        this._rewoundDuringReload = false;
-        if (!this.pendingDisposal)
-          runDetached(this.reload(), { context: 'rewoundDuringReload' });
-      }
+      // its request settled before this point, while the guard above still refused a reload
+      this.followUpRewindDuringQuery();
     }
   }
 
@@ -2057,7 +2057,31 @@ export class Channel extends ChannelApi {
       return await run();
     } finally {
       this._channelQueriesInFlight -= 1;
+      this.followUpRewindDuringQuery();
     }
+  }
+
+  /** Runs what a rewind during a query asked for, once no query or reload of the channel is left. */
+  private followUpRewindDuringQuery() {
+    const followUp = this._rewoundDuringQuery;
+    if (!followUp || this.isQueryingChannel || this._reloading) return;
+    this._rewoundDuringQuery = null;
+    if (this.pendingDisposal) return;
+    runDetached(
+      followUp === 'reload' ? this.reload() : this.queryNewestPageWithoutWatch(),
+      {
+        context: 'rewoundDuringQuery',
+      },
+    );
+  }
+
+  /** Queries the newest page and places it without starting a watch. */
+  private queryNewestPageWithoutWatch() {
+    return this.runChannelQuery(
+      { state: true, watch: false, presence: false },
+      undefined,
+      { placeMessages: true },
+    );
   }
 
   /**
@@ -2801,6 +2825,14 @@ export class Channel extends ChannelApi {
         this.pinnedMessagesPaginator.rewind(range);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
+        if (this.isQueryingChannel) {
+          // a response in flight may predate the rewind and place hidden messages again
+          this._rewoundDuringQuery =
+            event.type === 'channel.rewound'
+              ? 'reload'
+              : (this._rewoundDuringQuery ?? 'queryNewestPage');
+          break;
+        }
         if (event.type !== 'channel.rewound') {
           // `notification.channel_rewound` reaches members on their own connection, without a watch. A
           // reload would start one, so only when every loaded message was hidden is the newest page queried.
@@ -2809,21 +2841,13 @@ export class Channel extends ChannelApi {
             !serverMessageLeft &&
             event.channel?.last_message_at != null
           ) {
-            runDetached(
-              this.runChannelQuery(
-                { state: true, watch: false, presence: false },
-                undefined,
-                { placeMessages: true },
-              ),
-              { context: 'channelRewound' },
-            );
+            runDetached(this.queryNewestPageWithoutWatch(), {
+              context: 'channelRewound',
+            });
           }
           break;
         }
-        if (this._reloading) {
-          // the running reload's request may predate the rewind and bring hidden messages back
-          this._rewoundDuringReload = true;
-        } else if (removedFromHead) {
+        if (removedFromHead) {
           // the newest loaded messages lost some, so the list may be short or empty
           runDetached(this.reload(), { context: 'channelRewound' });
         }

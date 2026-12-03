@@ -2438,6 +2438,57 @@ describe('Channel _handleChannelEvent', function () {
 			await vi.waitFor(() => expect(ids()).toEqual(['m1']));
 		});
 
+		it('reloads after a first watch that was in flight when the rewind arrived', async () => {
+			const resolvers = [];
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate').mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolvers.push(resolve);
+					}),
+			);
+			const watching = channel.watch();
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(1));
+
+			// nothing is loaded yet, so the rewind removes nothing and cannot reload at once
+			channel._handleChannelEvent(rewoundEvent());
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+
+			// the watch was read before the rewind and places the hidden m3
+			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2), msg('m3', 3)]));
+			await watching;
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
+			resolvers[1](reloadResponse([msg('m1', 1), msg('m2', 2)]));
+			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
+		});
+
+		it('reloads after any query of the channel that was in flight, such as loading older messages', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
+			let settleQuery = () => {};
+			const query = channel.runTrackedQuery(
+				() =>
+					new Promise((resolve) => {
+						settleQuery = resolve;
+					}),
+			);
+
+			channel._handleChannelEvent(rewoundEvent());
+			expect(getOrCreate).not.toHaveBeenCalled();
+
+			settleQuery();
+			await query;
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not reload after a query when no rewind arrived during it', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
+
+			await channel.runTrackedQuery(() => Promise.resolve());
+
+			expect(getOrCreate).not.toHaveBeenCalled();
+		});
+
 		it('takes the latest message time from the event when that message is not loaded', () => {
 			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
 
@@ -2644,6 +2695,28 @@ describe('Channel _handleChannelEvent', function () {
 					'failed',
 				]),
 			);
+		});
+
+		it('queries the newest page without watching after a query that was in flight', async () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2)]);
+			const getOrCreate = vi
+				.spyOn(channel, 'getOrCreate')
+				.mockReturnValue(new Promise(() => {}));
+			let settleQuery = () => {};
+			const query = channel.runTrackedQuery(
+				() =>
+					new Promise((resolve) => {
+						settleQuery = resolve;
+					}),
+			);
+
+			channel._handleChannelEvent(notificationEvent());
+			expect(getOrCreate).not.toHaveBeenCalled();
+
+			settleQuery();
+			await query;
+			expect(getOrCreate).toHaveBeenCalledTimes(1);
+			expect(getOrCreate.mock.calls[0][0]).toMatchObject({ state: true, watch: false });
 		});
 
 		it('does not query when the rewind left no visible message', () => {
