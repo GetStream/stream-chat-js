@@ -8,23 +8,20 @@ updates:
     schedule:
       interval: weekly
     cooldown:
-      default-days: 7
+      default-days: 4
     groups:
       github-actions:
-        patterns: ["*"]
+        patterns: ['*']
     commit-message:
       prefix: chore
       include: scope
 
+  # Version updates are off for npm packages: only security updates are proposed.
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: weekly
-    cooldown:
-      default-days: 7
-    groups:
-      npm:
-        patterns: ["*"]
+    open-pull-requests-limit: 0
     commit-message:
       prefix: chore
       include: scope
