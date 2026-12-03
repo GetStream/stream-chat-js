@@ -406,7 +406,7 @@ export class Thread extends WithSubscriptions {
       this.state.partialNext({ isLoading: false });
       if (this._rewoundDuringReload) {
         this._rewoundDuringReload = false;
-        this.state.partialNext({ isStateStale: true });
+        this.markStale();
       }
     }
   };
@@ -551,7 +551,7 @@ export class Thread extends WithSubscriptions {
           previous?.watchStatus === ChannelWatchStatus.Watching &&
           watchStatus === ChannelWatchStatus.NotWatching
         ) {
-          this.state.partialNext({ isStateStale: true });
+          this.markStale();
         }
       },
     );
@@ -586,6 +586,14 @@ export class Thread extends WithSubscriptions {
       return;
     }
     if (isStateStale || !isNewerThanKept(this.messagePaginator.latestMessageAt)) return;
+    this.markStale();
+  };
+
+  /**
+   * Marks the thread's state stale, so it reloads: at once while active, otherwise when it is next
+   * activated.
+   */
+  public markStale = () => {
     this.state.partialNext({ isStateStale: true });
   };
 
@@ -783,7 +791,7 @@ export class Thread extends WithSubscriptions {
     // subscription list), which would otherwise pin a removed thread and its replies. `getThread`
     // builds a fresh instance if the thread is re-opened.
     this.messagePaginator.dispose();
-    this.state.partialNext({ isStateStale: true });
+    this.markStale();
     return symbol;
   };
 
