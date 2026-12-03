@@ -926,7 +926,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
       ...(await this.upsertChannelData({ channel, execute: false })),
     ];
 
-    // Same condition as in `handleChannelTruncatedEvent`.
+    // As in `handleChannelTruncatedEvent`, only for a loaded channel that tracks reads; unlike it,
+    // only with an own read, since the rewind stores the count the channel lowered.
     const ownUser = this.client.user;
     const activeChannel = this.client.channelManager.get(cid);
     const tracksReadLocally = channelTracksReadLocally(activeChannel);
