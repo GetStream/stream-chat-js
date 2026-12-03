@@ -2008,11 +2008,10 @@ export class MessageIntervalPaginator extends BasePaginator<
   };
 
   /**
-   * Rewind for `channel.rewound` and `notification.channel_rewound`: removes the loaded
-   * server-confirmed messages created after `after` (the channel's `last_message_at` after the
-   * rewind; none means every message) and at or before `upTo` (the rewind's `created_at`), across all
-   * intervals. Tells whether the newest interval lost any and whether it still holds a
-   * server-confirmed message. The offline DB is updated on the event.
+   * Removes the loaded server-confirmed messages created after `after` (from the oldest when not
+   * set) and at or before `upTo`, from every interval, in one publish; unsent messages stay. Tells
+   * whether the newest interval lost any and whether it still holds a server-confirmed message.
+   * The offline DB is left to the caller.
    */
   rewind({ after, upTo }: { after?: TimestampNS | null; upTo: TimestampNS }): {
     removed: LocalMessage[];
