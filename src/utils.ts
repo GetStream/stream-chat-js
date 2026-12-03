@@ -852,7 +852,7 @@ export const isThreadOnlyReply = (
 
 /**
  * Whether the server has the message. Optimistic (`sending`), `failed` and client-side `error`
- * messages exist only on this client.
+ * messages exist only on this client, so a list never reconciles them away as hard deletes.
  */
 export const isServerConfirmedMessage = (
   message: Pick<LocalMessage, 'status' | 'type'>,

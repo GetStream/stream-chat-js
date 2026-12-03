@@ -11,7 +11,7 @@ import {
 import type { LocalMessage, TimestampNS, UserResponse } from '../../types';
 import type { EntityStoreChangeBatch } from '../../entityStore/EntityStore';
 import { asTimestampNS, nsToDate } from '../../utils/time';
-import { isThreadOnlyReply } from '../../utils';
+import { isServerConfirmedMessage, isThreadOnlyReply } from '../../utils';
 import { StateStore } from '@stream-io/state-store';
 
 export type {
@@ -176,7 +176,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
    */
   private get latestServerMessageAt(): TimestampNS | null {
     const { latestMessage } = this.aggregateState.getLatestValue();
-    const isUnsent = !!latestMessage && !this.isServerConfirmedMessage(latestMessage);
+    const isUnsent = !!latestMessage && !isServerConfirmedMessage(latestMessage);
     return this.latestMessageAtIncluding(
       isUnsent || this.isSkippedSystemMessage(latestMessage)
         ? this.recomputeLatestMessage({
@@ -334,7 +334,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
     if (!head || queriedLatestMessageAt === null) return;
     let headNewestAt: TimestampNS | null = null;
     for (const message of this.intervalToItems(head)) {
-      if (!this.isServerConfirmedMessage(message)) continue;
+      if (!isServerConfirmedMessage(message)) continue;
       const createdAt = getMessageCreatedAtTimestamp(message);
       if (createdAt !== null && (headNewestAt === null || createdAt > headNewestAt))
         headNewestAt = createdAt;
@@ -659,7 +659,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
       ...this.logicalHeadItemsSinceQueriedLatestMessageAt,
     ]) {
       if (item.id === excludeId || !counts(item)) continue;
-      if (serverConfirmedOnly && !this.isServerConfirmedMessage(item)) continue;
+      if (serverConfirmedOnly && !isServerConfirmedMessage(item)) continue;
       const timestamp = getMessageCreatedAtTimestamp(item);
       if (timestamp === null || timestamp <= latestTimestamp) continue;
       latest = item;

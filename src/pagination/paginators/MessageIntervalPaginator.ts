@@ -312,7 +312,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    * out of both halves of a prune and stops its ID from becoming the tailward cursor (`id_lt`).
    */
   protected isPaginationAnchorable(item: LocalMessage | undefined): boolean {
-    return !!item && this.isServerConfirmedMessage(item);
+    return !!item && isServerConfirmedMessage(item);
   }
 
   protected get intervalItemIdsAreHeadFirst(): boolean {
@@ -739,7 +739,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    */
   private isServerConfirmedItemId(id: string): boolean {
     const message = this.getItem(id);
-    return !!message && this.isServerConfirmedMessage(message);
+    return !!message && isServerConfirmedMessage(message);
   }
 
   /**
@@ -1265,7 +1265,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       const message = this.getItem(id);
       return (
         !!message &&
-        this.isServerConfirmedMessage(message) &&
+        isServerConfirmedMessage(message) &&
         this.aIsMoreTailwardThanB(message, pageOldest)
       );
     });
@@ -1279,7 +1279,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    */
   private getPageOldestHoldableMessage(page: LocalMessage[]): LocalMessage | undefined {
     const holdable = this.filterQueryResults(page).filter((message) =>
-      this.isServerConfirmedMessage(message),
+      isServerConfirmedMessage(message),
     );
     return this.getPageOldestMessage(holdable);
   }
@@ -1499,7 +1499,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       .filter(
         (message) =>
           !pageIds.has(this.getItemId(message)) &&
-          (!this.isServerConfirmedMessage(message) || !isOlderThanPage(message)),
+          (!isServerConfirmedMessage(message) || !isOlderThanPage(message)),
       );
   }
 
@@ -1592,15 +1592,6 @@ export class MessageIntervalPaginator extends BasePaginator<
           messages: pagination,
         });
     return Array.isArray(messages) && messages.length > 0;
-  }
-
-  /**
-   * Whether a loaded message is server-confirmed, so it may be reconciled away when absent from an
-   * authoritative page. Optimistic (`sending`), `failed` and client-side `error` messages are not, so
-   * an unsent message is never mistaken for a hard delete.
-   */
-  protected isServerConfirmedMessage(message: LocalMessage): boolean {
-    return isServerConfirmedMessage(message);
   }
 
   /**
@@ -1701,7 +1692,7 @@ export class MessageIntervalPaginator extends BasePaginator<
     for (const id of loadedIds) {
       if (pageIds.has(id)) continue;
       const message = this.getItem(id);
-      if (!message || !this.isServerConfirmedMessage(message)) continue;
+      if (!message || !isServerConfirmedMessage(message)) continue;
       const ts = getMessageCreatedAtTimestamp(message);
       if (ts === null) continue; // no server timestamp (optimistic)
 
@@ -2030,7 +2021,7 @@ export class MessageIntervalPaginator extends BasePaginator<
   } {
     const headIds = new Set(this.anchoredHeadItems.map(({ id }) => id));
     const removed = this._itemIndex.values().filter((message) => {
-      if (!this.isServerConfirmedMessage(message)) return false;
+      if (!isServerConfirmedMessage(message)) return false;
       const createdAt = getMessageCreatedAtTimestamp(message);
       return (
         createdAt !== null && (after == null || createdAt > after) && createdAt <= upTo
@@ -2043,7 +2034,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       removed,
       removedFromHead: removed.some(({ id }) => headIds.has(id)),
       serverMessageLeft: this.anchoredHeadItems.some((message) =>
-        this.isServerConfirmedMessage(message),
+        isServerConfirmedMessage(message),
       ),
     };
   }
