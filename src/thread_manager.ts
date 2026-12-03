@@ -341,9 +341,7 @@ export class ThreadManager extends WithSubscriptions {
       // A thread whose parent the rewind hid no longer exists on the server, so it leaves the list.
       ...(['channel.rewound', 'notification.channel_rewound'] as const).map((eventType) =>
         this.client.on(eventType, (event) => {
-          const threads = this.threadStore
-            .values()
-            .filter((thread) => thread.channel.cid === event.cid);
+          const threads = this.threadStore.values();
           threads.forEach((thread) => thread.handleChannelRewound(event));
           const hidden = threads.filter(
             ({ id, state }) =>
