@@ -593,22 +593,12 @@ export class MessagePaginator extends MessageIntervalPaginator {
   }
 
   /**
-   * Also takes `after`, the newest message still visible, as the channel's latest message time, and
-   * takes the removed messages out of the unread snapshot (see {@link forgetInUnreadSnapshot}).
+   * Keeps the unread snapshot for the messages that remain after `removed` were taken out of the
+   * list: an ID pointing at a removed message is cleared, and the count loses the removed messages
+   * it counted (newer than `lastReadAt` and counted as unread by the channel's rule, soft-deleted
+   * ones aside, as for the own unread count).
    */
-  rewind(params: Parameters<MessageIntervalPaginator['rewind']>[0]) {
-    const result = super.rewind(params);
-    this.setQueriedLatestMessageAt(params.after ?? null);
-    this.forgetInUnreadSnapshot(result.removed);
-    return result;
-  }
-
-  /**
-   * Keeps the unread snapshot for the messages that remain: an ID pointing at a removed message is
-   * cleared, and the count loses the removed messages it counted (newer than `lastReadAt` and
-   * counted as unread, soft-deleted ones aside, as for the own unread count).
-   */
-  private forgetInUnreadSnapshot(removed: LocalMessage[]) {
+  forgetInUnreadSnapshot(removed: LocalMessage[]) {
     if (!removed.length) return;
     const { firstUnreadMessageId, lastReadAt, lastReadMessageId, unreadCount } =
       this.unreadStateSnapshot.getLatestValue();

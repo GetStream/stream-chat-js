@@ -2822,6 +2822,11 @@ export class Channel extends ChannelApi {
         };
         const { removed, removedFromHead, serverMessageLeft } =
           this.messagePaginator.rewind(range);
+        // the newest visible message may not be loaded, so its time comes from the channel
+        this.messagePaginator.setQueriedLatestMessageAt(
+          event.channel?.last_message_at ?? null,
+        );
+        this.messagePaginator.forgetInUnreadSnapshot(removed);
         this.pinnedMessagesPaginator.rewind(range);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 

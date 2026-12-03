@@ -1536,15 +1536,22 @@ describe('MessagePaginator', () => {
       );
     });
 
-    it('takes `after` as the latest message time, and none when every message was hidden', () => {
+    it('leaves the latest message time and the unread snapshot to the list owner', () => {
+      // a thread's reply list may rewind too: the range bounds say nothing about its newest reply
       const paginator = new MessagePaginator({ channel, itemIndex });
-      loadMessages(paginator, [messageAt('m3', 3), messageAt('m4', 4)]);
+      loadMessages(paginator, [messageAt('m1', 1), messageAt('m3', 3)]);
+      paginator.setQueriedLatestMessageAt(at(3));
+      paginator.setUnreadSnapshot({ firstUnreadMessageId: 'm3', unreadCount: 1 });
 
       paginator.rewind({ after: at(2), upTo: at(5) });
-      expect(paginator.latestMessageAt).toBe(at(2));
 
-      paginator.rewind({ after: null, upTo: at(5) });
-      expect(paginator.latestMessageAt).toBeNull();
+      expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
+      // as for a hard delete of the newest message, not the range bound `after`
+      expect(paginator.latestMessageAt).toBe(at(1));
+      expect(paginator.unreadStateSnapshot.getLatestValue()).toMatchObject({
+        firstUnreadMessageId: 'm3',
+        unreadCount: 1,
+      });
     });
   });
 

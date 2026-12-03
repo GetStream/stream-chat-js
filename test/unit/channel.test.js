@@ -2500,6 +2500,16 @@ describe('Channel _handleChannelEvent', function () {
 			);
 		});
 
+		it('takes no latest message time when the rewind hid every message', () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			channel.messagePaginator.setQueriedLatestMessageAt(convertDateToTimestamp(at(4)));
+
+			channel._handleChannelEvent(rewoundEvent({ channel: { last_message_at: null } }));
+
+			expect(ids()).toEqual([]);
+			expect(channel.messagePaginator.latestMessageAt).toBeNull();
+		});
+
 		it('removes the target too when the rewind is inclusive', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
 
