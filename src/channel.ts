@@ -2839,8 +2839,8 @@ export class Channel extends ChannelApi {
           break;
         }
         if (event.type !== 'channel.rewound') {
-          // `notification.channel_rewound` reaches members on their own connection, without a watch. A
-          // reload would start one, so only when every loaded message was hidden is the newest page queried.
+          // Non-watchers get no reload, as it would start a watch. The newest page is queried only
+          // when the rewind left no server-confirmed message loaded and the server still has one.
           if (
             removedFromHead &&
             !serverMessageLeft &&
