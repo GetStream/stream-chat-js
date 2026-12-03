@@ -2841,11 +2841,9 @@ export class Channel extends ChannelApi {
         if (event.type !== 'channel.rewound') {
           // Non-watchers get no reload, as it would start a watch. The newest page is queried only
           // when the rewind left no server-confirmed message loaded and the server still has one.
-          if (
-            removedFromHead &&
-            !serverMessageLeft &&
-            event.channel?.last_message_at != null
-          ) {
+          const emptiedHead = removedFromHead && !serverMessageLeft;
+          const serverHasMessages = event.channel?.last_message_at != null;
+          if (emptiedHead && serverHasMessages) {
             runDetached(this.queryNewestPageWithoutWatch(), {
               context: 'channelRewound',
             });
