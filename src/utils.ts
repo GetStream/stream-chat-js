@@ -7,6 +7,7 @@ import type {
   OwnUserResponse,
   ReactionGroupResponse,
   ReactionResponse,
+  TimestampNS,
   UserResponse,
 } from './types';
 import type { Channel } from './channel';
@@ -816,6 +817,17 @@ export const generateChannelTempCid = (channelType: string, memberIds: string[])
   if (!tempId) return;
   return `${channelType}:${tempId}`;
 };
+
+/**
+ * Whether a channel deletion at `deletedAt` predates the channel whose `truncated_at` is
+ * `truncatedAt`, so it is not a deletion of that channel. A soft delete also sets `truncated_at` to
+ * its `deleted_at`, and a channel created again under the same cid keeps it. A delete with
+ * `skip_truncate` leaves `truncated_at` alone, so its late event is not told apart.
+ */
+export const isDeletionBeforeTruncation = (
+  deletedAt: TimestampNS | undefined,
+  truncatedAt: TimestampNS | undefined,
+) => deletedAt != null && truncatedAt != null && deletedAt <= truncatedAt;
 
 export const isLocalMessage = (message: unknown): message is LocalMessage =>
   typeof (message as LocalMessage | undefined)?.status === 'string';

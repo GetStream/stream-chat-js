@@ -804,6 +804,7 @@ describe('Channel.watch', () => {
 		expect(channel.runWatchQuery).toHaveBeenLastCalledWith(
 			{ messages: { id_around: 'm1' } },
 			expect.objectContaining({ signal: expect.any(AbortSignal) }),
+			{ recreateDistinct: true },
 		);
 	});
 
