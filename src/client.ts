@@ -1550,6 +1550,11 @@ export class StreamChat extends ChatApi {
         channels,
         isLatestMessagesSet: true,
       });
+      // Detached: a failed cleanup must not fail the list, which never shows these messages anyway
+      // (`hydrateChannels` drops them in memory).
+      this.offlineDb.executeQuerySafely((db) => db.deleteHiddenMessages({ channels }), {
+        method: 'deleteHiddenMessages',
+      });
     }
     this.offlineDb?.executeQuerySafely(
       (db) => storeQueriedChannelsScheduledMessages(db, channels ?? []),

@@ -4523,7 +4523,9 @@ describe('Channel.query', async () => {
 			const upsertChannels = vi.fn();
 			client.offlineDb = {
 				executeQuerySafely: (fn, { method }) =>
-					method === 'upsertChannels' ? fn({ upsertChannels }) : undefined,
+					method === 'upsertChannels'
+						? fn({ deleteHiddenMessages: vi.fn(), upsertChannels })
+						: undefined,
 			};
 			const events = [];
 			client.on('channels.queried', (event) => events.push(event));

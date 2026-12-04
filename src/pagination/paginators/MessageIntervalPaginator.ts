@@ -89,6 +89,18 @@ export type JumpToMessageOptions = {
   watchChannel?: boolean;
 };
 
+export type TruncateParams = {
+  truncatedAt: TimestampNS;
+  /** Also drop a message created exactly at `truncatedAt`. Defaults to `false`. */
+  inclusive?: boolean;
+};
+
+/** Whether a message created at `time` falls before a truncation cutoff (see `truncate`). */
+export const isBeforeCutoff = (
+  time: TimestampNS | null,
+  { inclusive = false, truncatedAt }: TruncateParams,
+) => time !== null && (inclusive ? time <= truncatedAt : time < truncatedAt);
+
 export type MessagePaginatorSort = SortParamRequest[];
 
 export type MessagePaginatorFilter = {
@@ -1888,15 +1900,16 @@ export class MessageIntervalPaginator extends BasePaginator<
    * scanned member by member and becomes the new global tail; intervals entirely newer keep their
    * flags, since unloaded older messages may sit between them and the cutoff. The active interval is
    * re-emitted once.
+   *
+   * `inclusive` also drops a message created exactly at the cutoff, as the server does for a cleared
+   * history (`hide_messages_before`): it returns only messages created after it.
    */
-  truncate({ truncatedAt }: { truncatedAt: TimestampNS }) {
+  truncate({ inclusive = false, truncatedAt }: TruncateParams) {
     const cutoff = truncatedAt;
     if (!Number.isFinite(cutoff)) return;
 
-    const isOld = (item: LocalMessage | undefined) => {
-      const time = getMessageCreatedAtTimestamp(item);
-      return time !== null && time < cutoff;
-    };
+    const isOld = (item: LocalMessage | undefined) =>
+      isBeforeCutoff(getMessageCreatedAtTimestamp(item), { inclusive, truncatedAt });
 
     const removedIds: string[] = [];
     const survivingIntervals: AnyInterval[] = [];
@@ -1904,7 +1917,7 @@ export class MessageIntervalPaginator extends BasePaginator<
     for (const interval of this.itemIntervals) {
       const edges = this.getIntervalPaginationEdges(interval);
       if (!edges || !isOld(edges.tail)) {
-        survivingIntervals.push(interval); // oldest edge >= cutoff → nothing to drop
+        survivingIntervals.push(interval); // oldest edge not before the cutoff → nothing to drop
       } else if (isOld(edges.head)) {
         removedIds.push(...interval.itemIds); // newest edge < cutoff → whole interval is older
       } else {

@@ -3,6 +3,7 @@ import { isLogicalInterval } from './BasePaginator';
 import {
   type MessagePaginatorOptions as BaseMessagePaginatorOptions,
   getMessageCreatedAtTimestamp,
+  isBeforeCutoff,
   type JumpToMessageOptions,
   MessageIntervalPaginator,
   type MessageQueryResponse,
@@ -571,16 +572,29 @@ export class MessagePaginator extends MessageIntervalPaginator {
     return result;
   }
 
-  truncate(params: Parameters<MessageIntervalPaginator['truncate']>[0]) {
+  /**
+   * See {@link MessageIntervalPaginator.truncate}. Also moves {@link latestMessage} back to the newest
+   * message left, and clears {@link MessagePaginatorAggregateState.queriedLatestMessageAt} when it falls
+   * before the cutoff, as the server moves the channel's `last_message_at` on a truncation.
+   *
+   * `keepsQueriedLatestMessageAt` keeps it instead, for a cutoff that hides messages from this user
+   * only (a cleared history): the channel's `last_message_at`, the channel-list sort key, is unchanged.
+   */
+  truncate(
+    params: Parameters<MessageIntervalPaginator['truncate']>[0] & {
+      keepsQueriedLatestMessageAt?: boolean;
+    },
+  ) {
     super.truncate(params);
     const { latestMessage, queriedLatestMessageAt } =
       this.aggregateState.getLatestValue();
     const isTruncated = (timestamp: TimestampNS | null) =>
-      timestamp !== null && timestamp < params.truncatedAt;
+      isBeforeCutoff(timestamp, params);
     const isLatestMessageTruncated = isTruncated(
       getMessageCreatedAtTimestamp(latestMessage),
     );
-    const isQueriedLatestMessageAtTruncated = isTruncated(queriedLatestMessageAt);
+    const isQueriedLatestMessageAtTruncated =
+      !params.keepsQueriedLatestMessageAt && isTruncated(queriedLatestMessageAt);
     if (!isLatestMessageTruncated && !isQueriedLatestMessageAtTruncated) return;
     this.aggregateState.partialNext({
       latestMessage: isLatestMessageTruncated
