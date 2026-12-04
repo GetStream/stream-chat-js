@@ -874,6 +874,49 @@ export class StreamChat extends ChatApi {
   }
 
   /**
+   * Mutes channels for the current user, and applies the response's mutes to `mutedChannels`.
+   *
+   * @param ...args - `[request, requestOptions]`. `request.channel_cids` are the channels to mute;
+   *   `requestOptions` carries per-request options such as an abort `signal` and is never
+   *   serialized into the request.
+   * @returns The server response.
+   */
+  override async muteChannel(...args: Parameters<ChatApi['muteChannel']>) {
+    const response = await super.muteChannel(...args);
+    // Applied now rather than on `notification.channel_mutes_updated`: a query response read in
+    // between already says muted, and is synced against `mutedChannels`.
+    const channelMutes = response.own_user?.channel_mutes;
+    if (channelMutes) {
+      this.mutedChannels = channelMutes;
+      this.channelManager.reflectMutedChannels();
+    }
+    return response;
+  }
+
+  /**
+   * Unmutes channels for the current user, and removes them from `mutedChannels`.
+   *
+   * @param ...args - `[request, requestOptions]`. `request.channel_cids` are the channels to
+   *   unmute; `requestOptions` carries per-request options such as an abort `signal` and is never
+   *   serialized into the request.
+   * @returns The server response.
+   */
+  override async unmuteChannel(...args: Parameters<ChatApi['unmuteChannel']>) {
+    const response = await super.unmuteChannel(...args);
+    // The response carries no mutes, so the unmuted channels are removed here, for the same reason
+    // as in `muteChannel`.
+    const unmuted = new Set(args[0]?.channel_cids ?? []);
+    const remaining = this.mutedChannels.filter(
+      (mute) => !mute.channel?.cid || !unmuted.has(mute.channel.cid),
+    );
+    if (remaining.length !== this.mutedChannels.length) {
+      this.mutedChannels = remaining;
+      this.channelManager.reflectMutedChannels();
+    }
+    return response;
+  }
+
+  /**
    * Creates a temporary guest user and connects as it.
    *
    * @param user - The guest user, with its required `id`, e.g. `{ id: 'john', name: 'John' }`.
@@ -1676,7 +1719,7 @@ export class StreamChat extends ChatApi {
       // The message list's page is placed above; the pinned list's comes with _initializeState.
       // An active channel takes the response's members, read state and pinned messages as well:
       // they are newer than the ones it holds.
-      c._initializeState(channelState);
+      c._initializeState(channelState, { fromOfflineDb: offlineMode });
 
       if (channelState.scheduled_messages) {
         c.hydrateScheduledMessages(

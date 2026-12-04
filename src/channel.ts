@@ -1,4 +1,5 @@
 import { ChannelState, ChannelWatchStatus } from './channel_state';
+import type { ChannelStateData } from './channel_state';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
 import { CooldownTimer } from './CooldownTimer';
 import { queueOrRun } from './offline-support/queueableOperations';
@@ -1104,20 +1105,60 @@ export class Channel extends ChannelApi {
   /**
    * Recomputes `state.muteStatus` from `client.mutedChannels`, publishing only on change (the client
    * calls this on every `mutedChannels` update). Unlike `muteStatus()`, it needs no channel ID.
+   *
+   * Also mirrors `muted` into the current user's `notifications_muted` (on `membership` and their
+   * `members` entry): the API derives that field from the same channel mutes and sends no member
+   * event when they change, so it would otherwise stay as the last query left it.
+   *
+   * A timed mute's `muted` compares its `expires` with the device clock, so near the expiry it can
+   * differ from what the server computed. `fromServer` marks a sync right after a query response or
+   * member event wrote the member: a timed mute then keeps the `notifications_muted` the server sent.
+   *
+   * @param options.fromServer - The member was just written from a server payload (optional).
    */
-  _syncMuteStatus() {
+  _syncMuteStatus({ fromServer = false }: { fromServer?: boolean } = {}) {
     if (this.pendingDisposal) return;
 
     const next = this.getClient()._muteStatus(this.cid);
-    const previous = this.state.getLatestValue().muteStatus;
-    const unchanged =
+    const { muteStatus: previous, membership, members } = this.state.getLatestValue();
+    const patch: Partial<ChannelStateData> = {};
+
+    const muteStatusUnchanged =
       previous.muted === next.muted &&
       (previous.createdAt ?? null) === (next.createdAt ?? null) &&
       (previous.expiresAt ?? null) === (next.expiresAt ?? null);
+    if (!muteStatusUnchanged) patch.muteStatus = next;
 
-    if (unchanged) return;
+    // The server decided a timed mute with its own clock, which the device's may not match.
+    const keepServerValue = fromServer && next.expiresAt != null;
+    const needsSync = (member: ChannelMemberResponse) =>
+      !(keepServerValue && typeof member.notifications_muted === 'boolean') &&
+      member.notifications_muted !== next.muted;
 
-    this.state.partialNext({ muteStatus: next });
+    // An empty `membership` means the user is not a member, and only members carry the field.
+    const isMember = Boolean(membership?.user_id || membership?.user);
+    const syncedMembership =
+      isMember && needsSync(membership)
+        ? { ...membership, notifications_muted: next.muted }
+        : membership;
+    if (syncedMembership !== membership) patch.membership = syncedMembership;
+
+    const userId = this.getClient().userId;
+    const ownMember = userId ? members[userId] : undefined;
+    if (userId && ownMember && needsSync(ownMember)) {
+      patch.members = {
+        ...members,
+        // A member event sets both to one object: keep them one.
+        [userId]:
+          ownMember === membership
+            ? syncedMembership
+            : { ...ownMember, notifications_muted: next.muted },
+      };
+    }
+
+    if (Object.keys(patch).length === 0) return;
+
+    this.state.partialNext(patch);
   }
 
   async sendAction(
@@ -2807,6 +2848,8 @@ export class Channel extends ChannelApi {
           memberCopy.user.id === currentUserId
         ) {
           channelState.membership = memberCopy;
+          // The payload's `notifications_muted` can predate a mute change, or be missing.
+          this._syncMuteStatus({ fromServer: true });
         }
         break;
       }
@@ -3008,7 +3051,16 @@ export class Channel extends ChannelApi {
     }
   }
 
-  _initializeState(state: ChannelStateResponseFields) {
+  /**
+   * Applies a channel response's members, read state, pinned messages and other channel state.
+   *
+   * @param options.fromOfflineDb - The state was read from the offline DB, not sent by the API
+   *   (optional).
+   */
+  _initializeState(
+    state: ChannelStateResponseFields,
+    { fromOfflineDb = false }: { fromOfflineDb?: boolean } = {},
+  ) {
     const { state: clientState, user, userID } = this.getClient();
 
     if (state.members) {
@@ -3022,6 +3074,12 @@ export class Channel extends ChannelApi {
         clientState.updateUserReference(state.membership.user, this.cid);
       }
     }
+
+    // A response sent before a mute change landed carries the old `notifications_muted`, and no
+    // event will correct it. Not for an offline restore: `client.mutedChannels` is empty until
+    // `connection.ok`, which re-syncs every stored channel anyway. A live response for a channel
+    // restored offline still syncs: `offlineMode` is cleared only after this runs.
+    if (!fromOfflineDb) this._syncMuteStatus({ fromServer: true });
 
     // Each channel response's `last_message_at` replaces the queried `latestMessageAt`. Callers
     // that place a message page set it before placing it, so the paginator can tell whether
