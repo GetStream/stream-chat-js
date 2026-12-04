@@ -62,6 +62,11 @@ export type ThreadState = {
   isStateStale: boolean;
   /** A thread maps one-to-one to its parent message, whose ID is the thread ID. */
   parentMessage: LocalMessage;
+  /**
+   * Unix nanoseconds of the rewind that hid the parent message, or `null`. The server answers for
+   * such a thread as if it did not exist, so it no longer reloads and leaves the thread list.
+   */
+  parentHiddenAt: TimestampNS | null;
   participants: ThreadStateResponse['thread_participants'];
   read: ThreadReadState;
   replyCount: number;
@@ -125,6 +130,8 @@ export class Thread extends WithSubscriptions {
   private client: StreamChat;
   private failedRepliesMap: Map<string, LocalMessage> = new Map();
   private _activeRefCount = 0;
+  /** Set by a rewind during a reload, whose response may predate it: stale again after it. */
+  private _rewoundDuringReload = false;
 
   constructor({
     client,
@@ -145,6 +152,7 @@ export class Thread extends WithSubscriptions {
         active: false,
         isLoading: false,
         isStateStale: false,
+        parentHiddenAt: null,
         ...formatThreadState(threadData, client.userId),
         channel: ensureThreadChannel(client, threadData),
       });
@@ -178,6 +186,7 @@ export class Thread extends WithSubscriptions {
         isStateStale:
           replyCount > 0 || channel.watchStatus !== ChannelWatchStatus.Watching,
         parentMessage: formattedParentMessage,
+        parentHiddenAt: null,
         participants: [],
         read: formatReadState(getPlaceholderReadResponse(client.userId)),
         replyCount,
@@ -348,7 +357,8 @@ export class Thread extends WithSubscriptions {
    * had replies.
    */
   public reload = async () => {
-    if (this.state.getLatestValue().isLoading) {
+    const { isLoading, parentHiddenAt } = this.state.getLatestValue();
+    if (isLoading || parentHiddenAt !== null) {
       return;
     }
 
@@ -394,6 +404,10 @@ export class Thread extends WithSubscriptions {
       throw error;
     } finally {
       this.state.partialNext({ isLoading: false });
+      if (this._rewoundDuringReload) {
+        this._rewoundDuringReload = false;
+        this.markStale();
+      }
     }
   };
 
@@ -537,10 +551,51 @@ export class Thread extends WithSubscriptions {
           previous?.watchStatus === ChannelWatchStatus.Watching &&
           watchStatus === ChannelWatchStatus.NotWatching
         ) {
-          this.state.partialNext({ isStateStale: true });
+          this.markStale();
         }
       },
     );
+
+  /**
+   * A rewind hides replies by `created_at` as it hides channel messages, so a thread holding a
+   * reply newer than the channel's `last_message_at` after it reloads when shown. A hidden parent
+   * hides the whole thread, which then only records `parentHiddenAt`.
+   */
+  public handleChannelRewound = (
+    event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>,
+  ) => {
+    const { channel, cid, rewind } = event;
+    if (!rewind || cid !== this.channel.cid) return;
+    const { isLoading, isStateStale, parentHiddenAt, parentMessage } =
+      this.state.getLatestValue();
+    if (parentHiddenAt !== null) return;
+    const after = channel?.last_message_at;
+    const isNewerThanKept = (at: TimestampNS | null) =>
+      at !== null && (after == null || at > after);
+
+    if (
+      isNewerThanKept(parentMessage.created_at) &&
+      parentMessage.created_at <= rewind.created_at
+    ) {
+      this.state.partialNext({ parentHiddenAt: rewind.created_at });
+      return;
+    }
+    // The running reload's response may predate the rewind and clears the stale flag.
+    if (isLoading) {
+      this._rewoundDuringReload = true;
+      return;
+    }
+    if (isStateStale || !isNewerThanKept(this.messagePaginator.latestMessageAt)) return;
+    this.markStale();
+  };
+
+  /**
+   * Marks the thread's state stale, so it reloads: at once while active, otherwise when it is next
+   * activated.
+   */
+  public markStale = () => {
+    this.state.partialNext({ isStateStale: true });
+  };
 
   public handleRepliesUnread = (event: EventPayload<'notification.mark_unread'>) => {
     if (!event.user || event.created_at == null || !event.thread_id) return;
@@ -736,7 +791,7 @@ export class Thread extends WithSubscriptions {
     // subscription list), which would otherwise pin a removed thread and its replies. `getThread`
     // builds a fresh instance if the thread is re-opened.
     this.messagePaginator.dispose();
-    this.state.partialNext({ isStateStale: true });
+    this.markStale();
     return symbol;
   };
 

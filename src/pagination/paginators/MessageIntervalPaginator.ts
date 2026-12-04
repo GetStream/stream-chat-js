@@ -38,6 +38,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   formatMessage,
   generateUUIDv4,
+  isServerConfirmedMessage,
   isThreadOnlyReply,
   toDeletedMessage,
 } from '../../utils';
@@ -311,7 +312,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    * out of both halves of a prune and stops its ID from becoming the tailward cursor (`id_lt`).
    */
   protected isPaginationAnchorable(item: LocalMessage | undefined): boolean {
-    return !!item && this.isServerConfirmedMessage(item);
+    return !!item && isServerConfirmedMessage(item);
   }
 
   protected get intervalItemIdsAreHeadFirst(): boolean {
@@ -738,7 +739,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    */
   private isServerConfirmedItemId(id: string): boolean {
     const message = this.getItem(id);
-    return !!message && this.isServerConfirmedMessage(message);
+    return !!message && isServerConfirmedMessage(message);
   }
 
   /**
@@ -1264,7 +1265,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       const message = this.getItem(id);
       return (
         !!message &&
-        this.isServerConfirmedMessage(message) &&
+        isServerConfirmedMessage(message) &&
         this.aIsMoreTailwardThanB(message, pageOldest)
       );
     });
@@ -1278,7 +1279,7 @@ export class MessageIntervalPaginator extends BasePaginator<
    */
   private getPageOldestHoldableMessage(page: LocalMessage[]): LocalMessage | undefined {
     const holdable = this.filterQueryResults(page).filter((message) =>
-      this.isServerConfirmedMessage(message),
+      isServerConfirmedMessage(message),
     );
     return this.getPageOldestMessage(holdable);
   }
@@ -1498,7 +1499,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       .filter(
         (message) =>
           !pageIds.has(this.getItemId(message)) &&
-          (!this.isServerConfirmedMessage(message) || !isOlderThanPage(message)),
+          (!isServerConfirmedMessage(message) || !isOlderThanPage(message)),
       );
   }
 
@@ -1591,19 +1592,6 @@ export class MessageIntervalPaginator extends BasePaginator<
           messages: pagination,
         });
     return Array.isArray(messages) && messages.length > 0;
-  }
-
-  /**
-   * Whether a loaded message is server-confirmed, so it may be reconciled away when absent from an
-   * authoritative page. Optimistic (`sending`), `failed` and client-side `error` messages are not, so
-   * an unsent message is never mistaken for a hard delete.
-   */
-  protected isServerConfirmedMessage(message: LocalMessage): boolean {
-    return (
-      message.status !== 'sending' &&
-      message.status !== 'failed' &&
-      message.type !== 'error'
-    );
   }
 
   /**
@@ -1704,7 +1692,7 @@ export class MessageIntervalPaginator extends BasePaginator<
     for (const id of loadedIds) {
       if (pageIds.has(id)) continue;
       const message = this.getItem(id);
-      if (!message || !this.isServerConfirmedMessage(message)) continue;
+      if (!message || !isServerConfirmedMessage(message)) continue;
       const ts = getMessageCreatedAtTimestamp(message);
       if (ts === null) continue; // no server timestamp (optimistic)
 
@@ -2018,6 +2006,37 @@ export class MessageIntervalPaginator extends BasePaginator<
     );
     return deletedMessages;
   };
+
+  /**
+   * Removes the loaded server-confirmed messages created after `after` (from the oldest when not
+   * set) and at or before `upTo`, from every interval, in one publish; unsent messages stay. Tells
+   * whether the newest interval lost any and whether it still holds a server-confirmed message.
+   * The offline DB is left to the caller.
+   */
+  rewind({ after, upTo }: { after?: TimestampNS | null; upTo: TimestampNS }): {
+    removed: LocalMessage[];
+    removedFromHead: boolean;
+    serverMessageLeft: boolean;
+  } {
+    const headIds = new Set(this.anchoredHeadItems.map(({ id }) => id));
+    const removed = this._itemIndex.values().filter((message) => {
+      if (!isServerConfirmedMessage(message)) return false;
+      const createdAt = getMessageCreatedAtTimestamp(message);
+      return (
+        createdAt !== null && (after == null || createdAt > after) && createdAt <= upTo
+      );
+    });
+    this.batch(() => removed.forEach(({ id }) => this.removeItem({ id })), {
+      coalesce: true,
+    });
+    return {
+      removed,
+      removedFromHead: removed.some(({ id }) => headIds.has(id)),
+      serverMessageLeft: this.anchoredHeadItems.some((message) =>
+        isServerConfirmedMessage(message),
+      ),
+    };
+  }
 
   /** Updates the quoted-message snapshot of every cached message that quotes `message`. */
   reflectQuotedMessageUpdate = (message: LocalMessage) => {

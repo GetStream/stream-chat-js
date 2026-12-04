@@ -1407,6 +1407,154 @@ describe('MessagePaginator', () => {
     });
   });
 
+  describe('rewind()', () => {
+    const at = (minute: number) =>
+      convertDateToTimestamp(`2025-02-01T14:${String(minute).padStart(2, '0')}:00.000Z`);
+    const messageAt = (
+      id: string,
+      minute: number,
+      overrides: Partial<MessageResponse> = {},
+    ) => createMessage({ cid: channel.cid, id, created_at: at(minute), ...overrides });
+    const loadMessages = (paginator: MessagePaginator, messages: LocalMessage[]) =>
+      paginator.setItems({
+        valueOrFactory: messages,
+        isFirstPage: true,
+        isLastPage: true,
+      });
+
+    it('removes the messages created after `after` and at or before `upTo`', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [
+        messageAt('kept-before', 1),
+        messageAt('at-after', 2),
+        messageAt('hidden-1', 3),
+        messageAt('at-up-to', 4),
+        messageAt('sent-after-rewind', 5),
+      ]);
+
+      const { removed } = paginator.rewind({ after: at(2), upTo: at(4) });
+
+      expect(removed.map((message) => message.id)).toEqual(['hidden-1', 'at-up-to']);
+      expect(paginator.items?.map((message) => message.id)).toEqual([
+        'kept-before',
+        'at-after',
+        'sent-after-rewind',
+      ]);
+    });
+
+    it('removes every message up to `upTo` when there is no `after`', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [
+        messageAt('m1', 1),
+        messageAt('m2', 2),
+        messageAt('m3', 3),
+      ]);
+
+      paginator.rewind({ after: null, upTo: at(2) });
+
+      expect(paginator.items?.map((message) => message.id)).toEqual(['m3']);
+    });
+
+    it('keeps unsent, failed and error messages inside the range', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [
+        messageAt('sending', 2, { status: 'sending' } as Partial<MessageResponse>),
+        messageAt('failed', 3, { status: 'failed' } as Partial<MessageResponse>),
+        messageAt('error', 4, { type: 'error' }),
+        messageAt('hidden', 5),
+      ]);
+
+      const { removed } = paginator.rewind({ after: at(1), upTo: at(6) });
+
+      expect(removed.map((message) => message.id)).toEqual(['hidden']);
+      expect(paginator.items?.map((message) => message.id)).toEqual([
+        'sending',
+        'failed',
+        'error',
+      ]);
+    });
+
+    it('publishes once however many messages it removes', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(
+        paginator,
+        Array.from({ length: 5 }, (_, i) => messageAt(`m${i}`, i + 1)),
+      );
+      let emits = 0;
+      const unsubscribe = paginator.state.subscribe(() => {
+        emits += 1;
+      });
+      emits = 0; // the synchronous initial call is not a change
+
+      paginator.rewind({ after: at(1), upTo: at(5) });
+
+      expect(emits).toBe(1);
+      unsubscribe();
+    });
+
+    it('leaves the offline DB to the event handler', () => {
+      const hardDeleteMessages = vi.fn().mockResolvedValue([]);
+      const channelWithOfflineDb = {
+        cid: 'channel-id',
+        query: vi.fn(),
+        ...fakeChannelQuery,
+        getClient: () => ({ offlineDb: { hardDeleteMessages } }),
+      } as unknown as Channel;
+      const paginator = new MessagePaginator({
+        channel: channelWithOfflineDb,
+        itemIndex,
+      });
+      loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
+
+      paginator.rewind({ after: at(1), upTo: at(6) });
+
+      expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
+      expect(hardDeleteMessages).not.toHaveBeenCalled();
+    });
+
+    it('tells whether the newest interval lost messages', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
+
+      expect(paginator.rewind({ after: at(2), upTo: at(5) }).removedFromHead).toBe(false);
+      expect(paginator.rewind({ after: at(1), upTo: at(5) }).removedFromHead).toBe(true);
+    });
+
+    it('tells whether the newest interval still holds a server-confirmed message', () => {
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [
+        messageAt('m1', 1),
+        messageAt('failed', 2, { status: 'failed' } as Partial<MessageResponse>),
+        messageAt('m3', 3),
+      ]);
+
+      expect(paginator.rewind({ after: at(1), upTo: at(5) }).serverMessageLeft).toBe(
+        true,
+      );
+      expect(paginator.rewind({ after: null, upTo: at(5) }).serverMessageLeft).toBe(
+        false,
+      );
+    });
+
+    it('leaves the latest message time and the unread snapshot to the list owner', () => {
+      // a thread's reply list may rewind too: the range bounds say nothing about its newest reply
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadMessages(paginator, [messageAt('m1', 1), messageAt('m3', 3)]);
+      paginator.setQueriedLatestMessageAt(at(3));
+      paginator.setUnreadSnapshot({ firstUnreadMessageId: 'm3', unreadCount: 1 });
+
+      paginator.rewind({ after: at(2), upTo: at(5) });
+
+      expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
+      // as for a hard delete of the newest message, not the range bound `after`
+      expect(paginator.latestMessageAt).toBe(at(1));
+      expect(paginator.unreadStateSnapshot.getLatestValue()).toMatchObject({
+        firstUnreadMessageId: 'm3',
+        unreadCount: 1,
+      });
+    });
+  });
+
   describe('applyMessageDeletionForUser()', () => {
     it('emits once for the whole sweep, not once per deleted message', () => {
       const paginator = new MessagePaginator({ channel, itemIndex });

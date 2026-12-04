@@ -155,8 +155,9 @@ const updateLists: EventHandlerPipelineHandler<EventHandlerContext> = async ({
 };
 
 /**
- * Re-inserts a loaded channel whose data changed in place (`channel.updated`, `channel.truncated`), so
- * lists sorted or filtered by a changed field move or drop it. Unknown channels are ignored.
+ * Re-inserts a loaded channel whose data changed in place (`channel.updated`, `channel.truncated`,
+ * `channel.rewound`, `notification.channel_rewound`), so lists sorted or filtered by a changed field
+ * move or drop it. Unknown channels are ignored.
  */
 const reinsertItem: EventHandlerPipelineHandler<EventHandlerContext> = ({
   event,
@@ -186,6 +187,21 @@ const channelUpdatedHandler: LabeledEventHandler<EventHandlerContext> = {
 const channelTruncatedHandler: LabeledEventHandler<EventHandlerContext> = {
   handle: reinsertItem,
   id: 'ChannelManager:default-handler:channel.truncated',
+};
+
+// A rewind moves the channel's latest message and `last_message_at` back and can lower its unread
+// count. The channel removes the hidden messages it holds before this runs, so the sort keys are the
+// new ones.
+const channelRewoundHandler: LabeledEventHandler<EventHandlerContext> = {
+  handle: reinsertItem,
+  id: 'ChannelManager:default-handler:channel.rewound',
+};
+
+// The same for members that are not watching: every list, not only those that depend on the read
+// state, as the latest message (preview and sort key) moved too.
+const notificationChannelRewoundHandler: LabeledEventHandler<EventHandlerContext> = {
+  handle: reinsertItem,
+  id: 'ChannelManager:default-handler:notification.channel_rewound',
 };
 
 // a hard delete of the last message might move the channel's `last_message_at` back
@@ -396,6 +412,7 @@ export class ChannelManager extends WithSubscriptions {
     'channel.deleted': [channelDeletedHandler],
     'channel.updated': [channelUpdatedHandler],
     'channel.truncated': [channelTruncatedHandler],
+    'channel.rewound': [channelRewoundHandler],
     'channel.hidden': [channelHiddenHandler],
     'channel.visible': [channelVisibleHandler],
     'member.updated': [memberUpdatedHandler],
@@ -405,6 +422,7 @@ export class ChannelManager extends WithSubscriptions {
     'message.read_locally': [readStateChangedHandler],
     'notification.added_to_channel': [notificationAddedToChannelHandler],
     'notification.channel_mutes_updated': [notificationChannelMutesUpdatedHandler],
+    'notification.channel_rewound': [notificationChannelRewoundHandler],
     'notification.mark_read': [readStateChangedHandler],
     'notification.mark_unread': [readStateChangedHandler],
     'notification.message_new': [notificationMessageNewHandler],

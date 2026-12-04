@@ -338,6 +338,23 @@ export class ThreadManager extends WithSubscriptions {
             ),
           ),
       ),
+      // A thread whose parent the rewind hid no longer exists on the server, so it leaves the list.
+      ...(['channel.rewound', 'notification.channel_rewound'] as const).map((eventType) =>
+        this.client.on(eventType, (event) => {
+          const threads = this.threadStore.values();
+          threads.forEach((thread) => thread.handleChannelRewound(event));
+          const hidden = threads.filter(
+            ({ id, state }) =>
+              state.getLatestValue().parentHiddenAt !== null &&
+              this.paginator.getItem(id),
+          );
+          if (!hidden.length) return;
+          this.paginator.batch(
+            () => hidden.forEach(({ id }) => this.paginator.removeItem({ id })),
+            { coalesce: true },
+          );
+        }),
+      ),
       // A user's replies can be in any thread, so the user events are the exception.
       ...(['user.messages.deleted', 'user.deleted'] as const).map((eventType) =>
         this.client.on(eventType, (event) =>
