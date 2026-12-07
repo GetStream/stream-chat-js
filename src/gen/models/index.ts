@@ -710,9 +710,13 @@ export interface Attachment {
 
 export interface AttachmentTranscriptResponse {
   /**
-   * Why the recording could not be transcribed: unsupported_format, too_large, blocked_url, fetch_failed or invalid_response
+   * Why the recording could not be transcribed: too_large, unsupported_format or unavailable. Treat unknown values as unavailable
    */
   error?: string;
+  /**
+   * pending while the recording is queued for transcription, then completed (with text) or failed (with error). Transcripts stored before the status existed have none
+   */
+  status?: string;
   /**
    * Transcribed text of the recording
    */

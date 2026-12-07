@@ -1566,12 +1566,32 @@ describe('OfflineSupportApi', () => {
           expect(result).toEqual([]);
         });
 
-        it('returns empty query array if message is a thread reply', async () => {
+        it('returns empty query array if message is a thread-only reply', async () => {
           const result = await offlineDb.handleMessageUpdatedEvent({
             event: eventWithThreadReply,
           });
           expect(queriesWithChannelGuardSpy).not.toHaveBeenCalled();
           expect(result).toEqual([]);
+        });
+
+        it('updates a reply shown in the channel too, which has a row', async () => {
+          offlineDb.updateMessage.mockResolvedValue(['UPDATE * IN messages']);
+          const message = {
+            ...baseEvent.message,
+            parent_id: 'parent1',
+            show_in_channel: true,
+          } as MessageResponse;
+
+          const result = await offlineDb.handleMessageUpdatedEvent({
+            event: { ...messageUpdatedEvent, message },
+            execute: false,
+          });
+
+          expect(offlineDb.updateMessage).toHaveBeenCalledWith({
+            message,
+            execute: false,
+          });
+          expect(result).toEqual(['UPDATE * IN messages']);
         });
 
         it('calls updateMessage inside queriesWithChannelGuard when message exists without parent_id', async () => {
