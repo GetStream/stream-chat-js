@@ -1,3 +1,15 @@
+## [10.6.0](https://github.com/GetStream/stream-chat-js/compare/v10.5.0...v10.6.0) (2026-12-07)
+
+### Bug Fixes
+
+* **deps:** bump @stream-io/state-store to 1.4.0 ([#2056](https://github.com/GetStream/stream-chat-js/issues/2056)) ([ad80006](https://github.com/GetStream/stream-chat-js/commit/ad8000682805b1d23a6aaa38f30673875b0a2cbd))
+
+### Features
+
+* **client:** reactive store for the user's unread channel counts ([#2037](https://github.com/GetStream/stream-chat-js/issues/2037)) ([38f2904](https://github.com/GetStream/stream-chat-js/commit/38f290453c8e5bd13d22a2a3128f453b2d52cb43))
+* request voice message transcripts ([#2059](https://github.com/GetStream/stream-chat-js/issues/2059)) ([ccbd582](https://github.com/GetStream/stream-chat-js/commit/ccbd582546eddae249c9e242cd9a88100dabd5d8))
+* update to latest API spec ([#2060](https://github.com/GetStream/stream-chat-js/issues/2060)) ([ee8d8fa](https://github.com/GetStream/stream-chat-js/commit/ee8d8fac04c639a32d0bc0e5cba427c53d210f81)), closes [#21462](https://github.com/GetStream/stream-chat-js/issues/21462) [#22763](https://github.com/GetStream/stream-chat-js/issues/22763)
+
 ## [10.5.0](https://github.com/GetStream/stream-chat-js/compare/v10.4.0...v10.5.0) (2026-12-02)
 
 ### Bug Fixes
