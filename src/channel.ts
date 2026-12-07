@@ -21,6 +21,7 @@ import type { ScheduledMessageRequestHandlers } from './scheduledMessages/types'
 import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/limits';
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
+import { CORE_NOTIFICATION_TYPE } from './notifications';
 import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import {
   channelCanScheduleMessages,
@@ -636,6 +637,42 @@ export class Channel extends ChannelApi {
     }
 
     return await this.sendMessageMark({ id: messageId }, { type: 'played' });
+  }
+
+  /**
+   * Asks the server to transcribe a message's voice recordings, for a channel whose automatic
+   * transcription is off or a recording sent before it was turned on. The transcript arrives later
+   * in each recording's `voice_transcript`, with `message.updated`.
+   *
+   * Sends nothing without the `transcribe-voice-message` capability. Not queued while offline: a
+   * failed request adds a `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` error notification.
+   *
+   * @param args - `({ id })`: the message ID.
+   * @returns The server response, or `null` when no request went out or it failed.
+   */
+  async transcribeMessage(...args: Parameters<ChatApi['transcribeMessage']>) {
+    const [{ id: messageId }] = args;
+    const ownCapabilities = this.data?.own_capabilities;
+    if (
+      Array.isArray(ownCapabilities) &&
+      !ownCapabilities.includes('transcribe-voice-message')
+    ) {
+      return null;
+    }
+
+    try {
+      return await this.getClient().transcribeMessage(...args);
+    } catch (error) {
+      this.getClient().notifications.addError({
+        message: 'Transcription failed',
+        origin: { emitter: 'Channel', context: { channel: this, messageId } },
+        options: {
+          originalError: error instanceof Error ? error : undefined,
+          type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+        },
+      });
+      return null;
+    }
   }
 
   async deleteReaction(...args: Parameters<ChatApi['deleteReaction']>) {

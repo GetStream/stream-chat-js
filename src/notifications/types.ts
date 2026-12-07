@@ -34,6 +34,8 @@ export const CORE_NOTIFICATION_TYPE = {
   messageJumpToLatestFailed: 'api:message:jumpToLatest:failed',
   /** The message stays in the list, marked failed. */
   messageSendFailed: 'api:message:send:failed',
+  /** The transcription request failed; the recording can be requested again. */
+  messageTranscribeFailed: 'api:message:transcribe:failed',
   /** The edit is kept on the message, marked failed. */
   messageUpdateFailed: 'api:message:update:failed',
   pollCastVoteLimit: 'validation:poll:castVote:limit',

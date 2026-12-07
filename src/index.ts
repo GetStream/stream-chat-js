@@ -78,6 +78,7 @@ export type {
   ThreadUserReadState,
 } from './thread';
 export * from './thread_manager';
+export * from './voiceTranscription';
 export * from './token_manager';
 export * from './types';
 // Type-only, so it is erased from the bundle. Declaration emit keeps it, which carries the
