@@ -70,10 +70,16 @@ export class ThreadManager extends WithSubscriptions {
   public readonly paginator: ThreadPaginator;
   private client: StreamChat;
   /**
-   * Every live thread, held by the list and/or `REGISTERED_HOLDER` (opened this session). A thread
-   * leaves once neither holds it.
+   * Every live thread, one per parent message ID, held by the list and/or `REGISTERED_HOLDER`
+   * (opened this session). A queried thread is stored before anything holds it. A thread leaves
+   * once its last holder lets go, when its channel is disposed, on reset, or through
+   * {@link ThreadManager.releaseUnusedThreads}; leaving tears it down
+   * ({@link Thread.unregisterSubscriptions}).
    */
-  private readonly threadStore = new EntityStore<Thread>({ getEntityId: getThreadId });
+  private readonly threadStore = new EntityStore<Thread>({
+    getEntityId: getThreadId,
+    onRelease: (thread) => thread.unregisterSubscriptions(),
+  });
   /** A reload is in flight; a second one is dropped. */
   private isReloadInFlight = false;
   /**
@@ -157,30 +163,33 @@ export class ThreadManager extends WithSubscriptions {
     channel: Channel;
     parentMessage: LocalMessage | MessageResponse;
   }): Thread => {
-    let thread = this.threadStore.get(parentMessage.id);
-    if (!thread) {
-      thread = new Thread({ channel, client: this.client, parentMessage });
-    }
+    const thread = this.threadStore.getOrCreate(
+      parentMessage.id,
+      () => new Thread({ channel, client: this.client, parentMessage }),
+    );
     this.register(thread);
     return thread;
   };
 
   /**
-   * The registered thread, or a new one when none is registered. Only a stale thread nobody has
-   * open is hydrated from `threadData`: an open one reloads itself, and events keep any other
-   * current (an answer that was in flight would roll them back). The channel's members and custom
-   * data are applied either way, as the constructor does for a new thread.
+   * The stored thread, or a new one built from `threadData` and stored. Only a stale stored thread
+   * nobody has open is hydrated from `threadData`: an open one reloads itself, and events keep any
+   * other current (an answer that was in flight would roll them back). The channel's members and
+   * custom data are applied either way, as the constructor does for a new thread.
    *
    * @internal
    */
-  public resolveQueried = (threadData: ThreadStateResponse): Thread => {
-    const registered = this.threadStore.get(threadData.parent_message_id);
-    if (!registered) return new Thread({ client: this.client, threadData });
+  public resolveQueried = (threadData: ThreadStateResponse): Thread =>
+    this.threadStore.getOrCreate(
+      threadData.parent_message_id,
+      () => new Thread({ client: this.client, threadData }),
+      (stored) => this.hydrateQueried(stored, threadData),
+    );
 
-    const { active, isStateStale } = registered.state.getLatestValue();
-    if (isStateStale && !active) registered.hydrateState(threadData);
+  private hydrateQueried = (thread: Thread, threadData: ThreadStateResponse) => {
+    const { active, isStateStale } = thread.state.getLatestValue();
+    if (isStateStale && !active) thread.hydrateState(threadData);
     else ensureThreadChannel(this.client, threadData);
-    return registered;
   };
 
   /**
@@ -219,14 +228,6 @@ export class ThreadManager extends WithSubscriptions {
     this.listenForDisposal(thread);
   };
 
-  /** Releases the `REGISTERED_HOLDER` hold, and unsubscribes the thread unless listed. */
-  private release = (thread: Thread) => {
-    this.threadStore.unlink(thread.id, REGISTERED_HOLDER);
-    if (this.hasSubscriptions && !this.paginator.items?.includes(thread)) {
-      thread.unregisterSubscriptions();
-    }
-  };
-
   /** Listens for its channel's disposal the first time a thread on that channel is seen. */
   private listenForDisposal = (thread: Thread) => {
     const { channel } = thread;
@@ -246,22 +247,40 @@ export class ThreadManager extends WithSubscriptions {
     );
   };
 
-  /** The channel was disposed, so its threads are unusable: release every one of them. */
+  /** The channel was disposed, so its threads are unusable: remove every one of them. */
   private releaseThreadsOfChannel = (channel: Channel) => {
     this.disposalListeners.get(channel)?.();
     this.disposalListeners.delete(channel);
     const onChannel = (thread: Thread) => thread.channel === channel;
-    this.threadStore.values().filter(onChannel).forEach(this.release);
     const listed = (this.paginator.items ?? []).filter(onChannel);
-    if (!listed.length) return;
-    this.paginator.batch(
-      () => listed.forEach(({ id }) => this.paginator.removeItem({ id })),
-      { coalesce: true },
-    );
+    if (listed.length) {
+      this.paginator.batch(
+        () => listed.forEach(({ id }) => this.paginator.removeItem({ id })),
+        { coalesce: true },
+      );
+    }
+    this.threadStore
+      .values()
+      .filter(onChannel)
+      .forEach(({ id }) => this.threadStore.remove(id));
+  };
+
+  /**
+   * Removes every stored thread nothing holds: not in the thread list and not opened this session
+   * ({@link Thread.activate}). Such threads come from `client.queryThreadsAndHydrate()` or
+   * `client.getThreadAndHydrate()` results nobody listed or opened. A removed thread is torn down;
+   * opening it again stores it again and reloads it.
+   *
+   * The SDK never calls this, as it cannot see threads an app keeps in its own state. Call it when
+   * the app is done with them, and keep a thread your code still uses with {@link Thread.activate}
+   * first.
+   */
+  public releaseUnusedThreads = () => {
+    this.threadStore.unheldEntries().forEach(([id]) => this.threadStore.remove(id));
   };
 
   public resetState = () => {
-    this.threadStore.values().forEach(this.release);
+    this.threadStore.clear();
     this.paginator.resetState();
     this.disposalListeners.forEach((unsubscribe) => unsubscribe());
     this.disposalListeners.clear();
@@ -280,12 +299,12 @@ export class ThreadManager extends WithSubscriptions {
     if (this.hasSubscriptions) return;
 
     this.addUnsubscribeFunction(this.subscribeUnreadThreadsCountChange());
-    this.addUnsubscribeFunction(this.subscribeManageThreadSubscriptions());
+    this.addUnsubscribeFunction(this.subscribeListedThreadSubscriptions());
     this.addUnsubscribeFunction(this.subscribeReloadOnActivation());
     this.addUnsubscribeFunction(this.subscribeNewReplies());
     this.addUnsubscribeFunction(this.subscribeReloadOnConnectionRecovered());
     this.addUnsubscribeFunction(this.subscribeThreadEvents());
-    // The list's threads are registered by `subscribeManageThreadSubscriptions`; this covers the
+    // The list's threads are registered by `subscribeListedThreadSubscriptions`; this covers the
     // opened ones it does not hold.
     this.threadStore.values().forEach((thread) => thread.registerSubscriptions());
   };
@@ -384,24 +403,14 @@ export class ThreadManager extends WithSubscriptions {
     return () => unsubscribeFunctions.forEach((unsubscribe) => unsubscribe());
   };
 
-  private subscribeManageThreadSubscriptions = () =>
+  private subscribeListedThreadSubscriptions = () =>
     this.paginator.state.subscribeWithSelector(
       (nextValue) => ({ threads: nextValue.items ?? [] }),
-      ({ threads: nextThreads }, prev) => {
-        const { threads: prevThreads = [] } = prev ?? {};
-        // Left the list and not opened. Checks `REGISTERED_HOLDER`, not `threadStore.get`:
-        // `removeItem` publishes before it unlinks the list's hold.
-        const listed = new Set(nextThreads);
-        const removedThreads = prevThreads.filter(
-          (thread) =>
-            !listed.has(thread) &&
-            !this.threadStore.isHeldBy(thread.id, REGISTERED_HOLDER),
-        );
-
-        nextThreads.forEach((thread) => thread.registerSubscriptions());
-        removedThreads.forEach((thread) => thread.unregisterSubscriptions());
-      },
+      ({ threads }) =>
+        threads.filter(this.isStored).forEach((thread) => thread.registerSubscriptions()),
     );
+
+  private isStored = (thread: Thread) => this.threadStore.get(thread.id) === thread;
 
   private subscribeReloadOnActivation = () =>
     this.state.subscribeWithSelector(

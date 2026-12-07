@@ -1906,7 +1906,8 @@ export class StreamChat extends ChatApi {
   }
 
   /**
-   * Returns the current user's threads as hydrated `Thread` instances.
+   * Returns the current user's threads as hydrated `Thread` instances: the ones in
+   * `client.threads` when stored, otherwise new ones, stored there.
    *
    * @param options - Pagination and limits for the participants and replies. Defaults to `{}`.
    * @param options.limit - Limits the number of threads returned. Defaults to 10.
@@ -1961,7 +1962,8 @@ export class StreamChat extends ChatApi {
   }
 
   /**
-   * Returns the thread of a message by its ID, wrapped in a hydrated `Thread` instance.
+   * Returns the thread of a message by its ID as a hydrated `Thread` instance: the one in
+   * `client.threads` when stored, otherwise a new one, stored there.
    *
    * @param pathParams - The thread's parent message, as for `getThread`.
    * @param pathParams.message_id - The parent message ID.

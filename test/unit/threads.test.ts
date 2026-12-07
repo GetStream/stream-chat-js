@@ -3724,6 +3724,124 @@ describe('Threads 2.0', () => {
         });
       });
 
+      describe('thread store', () => {
+        const stubGetThread = (id: string) =>
+          sinon
+            .stub(client, 'getThread')
+            .resolves(
+              createGetThreadResponse({ parentMessageOverrides: { id } }) as never,
+            );
+
+        const queryThreads = async (ids: string[]) => {
+          respondFromServer(
+            ids.map((id) => threadResponse({ parentMessageOverrides: { id } })),
+          );
+          const { threads } = await client.queryThreadsAndHydrate();
+          return threads;
+        };
+
+        it('keeps one instance per parent message across getThreadAndHydrate, queryThreadsAndHydrate and ensure', async () => {
+          const parentMessage = { ...parentMessageResponse, id: uuidv4() };
+          stubGetThread(parentMessage.id);
+
+          const fetched = await client.getThreadAndHydrate({
+            message_id: parentMessage.id,
+          });
+          const [queried] = await queryThreads([parentMessage.id]);
+          const ensured = client.threads.ensure({ channel, parentMessage });
+
+          expect(queried).to.equal(fetched);
+          expect(ensured).to.equal(fetched);
+          expect(client.threads.get(parentMessage.id)).to.equal(fetched);
+        });
+
+        it('lists and opens the instance getThreadAndHydrate returned', async () => {
+          const id = uuidv4();
+          stubGetThread(id);
+
+          const fetched = await client.getThreadAndHydrate({ message_id: id });
+          respondFromServer([threadResponse({ parentMessageOverrides: { id } })]);
+          await client.threads.paginator.reload();
+          fetched.activate();
+
+          expect(listOf(client.threads)).to.deep.equal([fetched]);
+          expect(client.threads.get(id)).to.equal(fetched);
+        });
+
+        it('tears down a thread the list evicts and nobody opened', async () => {
+          const [thread] = await queryThreads([uuidv4()]);
+          await loadList(client.threads, [thread]);
+          const unregister = vi.spyOn(thread, 'unregisterSubscriptions');
+
+          await replaceList(client.threads, []);
+
+          expect(client.threads.get(thread.id)).to.be.undefined;
+          expect(unregister).toHaveBeenCalledOnce();
+          expect(thread.hasStaleState).to.be.true;
+        });
+
+        it('releaseUnusedThreads removes the threads nothing holds and keeps listed and opened ones', async () => {
+          const [listed, opened, unused] = await queryThreads([
+            uuidv4(),
+            uuidv4(),
+            uuidv4(),
+          ]);
+          await loadList(client.threads, [listed]);
+          opened.activate();
+          const unregister = vi.spyOn(unused, 'unregisterSubscriptions');
+
+          client.threads.releaseUnusedThreads();
+
+          expect(client.threads.get(listed.id)).to.equal(listed);
+          expect(client.threads.get(opened.id)).to.equal(opened);
+          expect(client.threads.get(unused.id)).to.be.undefined;
+          expect(unregister).toHaveBeenCalledOnce();
+        });
+
+        it('lets go of the replies of a thread it releases', async () => {
+          const id = uuidv4();
+          const reply = makeReply({ parent_id: id });
+          respondFromServer([
+            threadResponse({
+              latest_replies: [reply],
+              parentMessageOverrides: { id },
+              reply_count: 1,
+            }),
+          ]);
+          await client.queryThreadsAndHydrate();
+          expect(client.messageStore.isHeld(reply.id)).to.be.true;
+
+          client.threads.releaseUnusedThreads();
+
+          expect(client.messageStore.isHeld(reply.id)).to.be.false;
+        });
+
+        it("removes a disposed channel's threads that nothing holds", async () => {
+          const [listed, unused] = await queryThreads([uuidv4(), uuidv4()]);
+          await loadList(client.threads, [listed]);
+          const unregister = vi.spyOn(unused, 'unregisterSubscriptions');
+
+          channel.disconnect();
+
+          expect(client.threads.get(listed.id)).to.be.undefined;
+          expect(client.threads.get(unused.id)).to.be.undefined;
+          expect(unregister).toHaveBeenCalledOnce();
+        });
+
+        it('resetState removes and tears down every stored thread', async () => {
+          const [listed, unused] = await queryThreads([uuidv4(), uuidv4()]);
+          await loadList(client.threads, [listed]);
+          const unregisterListed = vi.spyOn(listed, 'unregisterSubscriptions');
+          const unregisterUnused = vi.spyOn(unused, 'unregisterSubscriptions');
+
+          client.threads.resetState();
+
+          expect(client.threads.registeredThreads).to.be.empty;
+          expect(unregisterListed).toHaveBeenCalledOnce();
+          expect(unregisterUnused).toHaveBeenCalledOnce();
+        });
+      });
+
       describe('registerSubscriptions', () => {
         it('properly initiates unreadThreadCount on subscribeUnreadThreadsCountChange call', () => {
           client._setUser({ id: TEST_USER_ID, unread_threads: 4 });
