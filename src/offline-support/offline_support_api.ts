@@ -745,7 +745,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   }) => {
     const { message } = event;
 
-    if (message && !message.parent_id) {
+    if (message && !isThreadOnlyReply(message)) {
       return await this.queriesWithChannelGuard(
         { event, execute },
         async (executeOverride) =>
