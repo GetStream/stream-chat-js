@@ -274,6 +274,7 @@ export interface AIVideoConfigRequest {
   ocr_severity_rules?: Array<BodyguardRule>;
   rules?: Array<AWSRekognitionRule>;
   audio_config?: AIAudioConfigRequest;
+  keyframe_config?: KeyframeConfigRequest;
 }
 
 export interface AIVideoConfigResponse {
@@ -283,6 +284,7 @@ export interface AIVideoConfigResponse {
   ocr_rules?: Array<OCRRule>;
   ocr_severity_rules?: Array<BodyguardRule>;
   audio_config?: AIAudioConfigResponse;
+  keyframe_config?: KeyframeConfigResponse;
 }
 
 export interface APIError {
@@ -727,6 +729,13 @@ export interface AttachmentTranscriptResponse {
   languages?: Array<TranscriptLanguageResponse>;
 }
 
+export interface AutoTranslationConfig {
+  /**
+   * How auto translation picks target languages from the languages of the channel's members
+   */
+  detect_member_languages?: DetectMemberLanguagesConfig;
+}
+
 export interface AutomodDetailsResponse {
   action?: string;
   original_message_type?: string;
@@ -880,6 +889,10 @@ export interface BanRequest {
    * Whether to delete reactions by the banned user on other users' messages
    */
   delete_reactions?: boolean;
+  /**
+   * Feed where the ban applies, in group:id format. Cannot be combined with channel scope, shadow, IP bans or message/reaction deletion.
+   */
+  feed_fid?: string;
   /**
    * Whether to ban the user's IP address
    */
@@ -1277,6 +1290,10 @@ export interface ChannelConfigOverrides {
    * List of commands that channel supports
    */
   commands?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   chat_preferences?: ChatPreferences;
   grants?: Record<string, Array<string>>;
 }
@@ -1297,6 +1314,8 @@ export interface ChannelConfigWithInfo {
   delivery_events: boolean;
   mark_messages_pending: boolean;
   max_message_length: number;
+  message_delete_window: number;
+  message_edit_window: number;
   message_retention: string;
   mutes: boolean;
   name: string;
@@ -1347,6 +1366,10 @@ export interface ChannelConfigWithInfo {
   allowed_flag_reasons?: Array<string>;
   blocklists?: Array<BlockListOptions>;
   mark_types?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   /**
    * Sets thresholds for AI moderation
    */
@@ -2564,6 +2587,10 @@ export interface ChatMessageResponse {
   mentioned_roles?: Array<string>;
   own_marks?: Array<ChatOwnMarkResponse>;
   thread_participants?: Array<UserResponse>;
+  /**
+   * User response object
+   */
+  deleted_by?: UserResponse;
   draft?: ChatDraftResponse;
   i18n?: Record<string, string>;
   image_labels?: Record<string, Array<string>>;
@@ -2792,6 +2819,10 @@ export interface ConfigOverridesRequest {
    * List of available commands
    */
   commands?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   chat_preferences?: ChatPreferences;
   /**
    * Permission grants modifiers
@@ -3745,6 +3776,17 @@ export interface DeliveredMessagePayload {
 
 export interface DeliveryReceiptsResponse {
   enabled: boolean;
+}
+
+export interface DetectMemberLanguagesConfig {
+  /**
+   * Number of most common member languages to translate into, next to the channel's auto_translation_language. The author's language is skipped without picking another. Between 1 and 5, defaults to 2
+   */
+  max_languages?: number;
+  /**
+   * Percentage of all channel members that must have that language set for it to be picked. Between 0 and 100, defaults to 0
+   */
+  min_member_share?: number;
 }
 
 export interface DeviceResponse {
@@ -5018,6 +5060,36 @@ export interface IntentTopicResponse {
    * Optional description used in the classification prompt; the label alone is used when empty
    */
   description?: string;
+}
+
+export interface KeyframeConfigRequest {
+  /**
+   * Stop scoring frames once one reaches the highest action the video rules can produce. The video's action is the same as scoring every frame, but its labels and per-frame results cover only the frames scored. Has no effect while a moderation rule has a video_content, video_rule or ocr_content condition, since those read the labels or text of every frame. Defaults to false
+   */
+  early_stop?: boolean;
+  /**
+   * Frames sampled per second of video for keyframe moderation. 0 or omitted uses 1.0; otherwise between 0.017 and 1.0. At most 100 frames are taken from a video, spread evenly over its length
+   */
+  frames_per_second?: number;
+  /**
+   * How sampled frames are chosen for scoring. uniform (default) scores every sampled frame; scene_change scores a sampled frame only when the scene changed, it is the first frame, or 10 s passed since the last scored frame
+   */
+  strategy?: 'uniform' | 'scene_change';
+}
+
+export interface KeyframeConfigResponse {
+  /**
+   * Stop scoring frames once one reaches the highest action the video rules can produce. The video's action is the same as scoring every frame, but its labels and per-frame results cover only the frames scored. Has no effect while a moderation rule has a video_content, video_rule or ocr_content condition, since those read the labels or text of every frame. Defaults to false
+   */
+  early_stop?: boolean;
+  /**
+   * Frames sampled per second of video for keyframe moderation. 0 or omitted uses 1.0; otherwise between 0.017 and 1.0. At most 100 frames are taken from a video, spread evenly over its length
+   */
+  frames_per_second?: number;
+  /**
+   * How sampled frames are chosen for scoring. uniform (default) scores every sampled frame; scene_change scores a sampled frame only when the scene changed, it is the first frame, or 10 s passed since the last scored frame
+   */
+  strategy?: 'uniform' | 'scene_change';
 }
 
 export interface KeyframeOCRRuleParameters {
@@ -11817,6 +11889,10 @@ export interface SubmitActionResponse {
    * Present when the appeal was accepted but the entity could not be restored automatically. The moderator should restore it manually.
    */
   auto_restore_warning?: string;
+  /**
+   * ID of the review queue item the action was performed on
+   */
+  item_id?: string;
   appeal_item?: AppealItemResponse;
   item?: ReviewQueueItemResponse;
 }
@@ -12058,6 +12134,10 @@ export interface TranscribeMessageResponse {
    * Duration of the request in milliseconds
    */
   duration: string;
+  /**
+   * Represents any chat message
+   */
+  message: MessageResponse;
 }
 
 export interface TranscriptLanguageResponse {

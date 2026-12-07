@@ -511,6 +511,7 @@ export class ModerationApi {
       channel_cid?: string;
       remove_future_channels_ban?: boolean;
       channel_type?: string;
+      feed_fid?: string;
     },
     requestOptions?: StreamRequestOptions,
   ): Promise<StreamResponse<UnbanResponse>> {
@@ -519,6 +520,7 @@ export class ModerationApi {
       channel_cid,
       remove_future_channels_ban,
       channel_type,
+      feed_fid,
       ...body
     } = request;
     const queryParams = {
@@ -526,6 +528,7 @@ export class ModerationApi {
       channel_cid,
       remove_future_channels_ban,
       channel_type,
+      feed_fid,
     };
 
     return this.apiClient.sendRequest<UnbanResponse>(
