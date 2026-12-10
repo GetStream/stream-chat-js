@@ -792,6 +792,8 @@ export class StreamChat extends ChatApi {
     this.threads.resetState();
     this.globalUnreadCounts.partialNext({ totalUnreadCount: 0, unreadChannelsCount: 0 });
     this.messageMarks.clear();
+    // Queued delivery reports and mark-reads are the disconnected user's.
+    this.messageDeliveryReporter.reset();
     this.scheduledMessagePaginators.resetPaginatorStates();
     this.scheduledMessageStore.clear();
     // Channel mutes are per-user: stale ones would resolve `muted` filters against the previous

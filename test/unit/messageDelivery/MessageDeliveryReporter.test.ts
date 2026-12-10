@@ -1187,4 +1187,152 @@ describe('MessageDeliveryReporter', () => {
       expect(localChannel.countUnread()).toBe(0);
     });
   });
+
+  // What the reporter queued belongs to the user connected at the time. A user switch must not send
+  // it under the next user's auth.
+  describe('after disconnectUser', () => {
+    const ensureChannel = (id: string) => {
+      client.channelServerConfigs[`${channelType}:${id}`] = {
+        created_at: '',
+        delivery_events: true,
+        read_events: true,
+        reminders: false,
+        updated_at: '',
+      };
+      const ensured = client.channelManager.ensure({ type: channelType, id });
+      ensured.initialized = true;
+      return ensured;
+    };
+
+    const seedCandidate = (target: Channel, messageId: string, at: number) => {
+      (target.state as any).read['me'] = {
+        last_read: convertDateToTimestamp(new Date(0)),
+      };
+      setLatest(target, [mkMsg(messageId, at)]);
+      client.syncDeliveredCandidates([target]);
+    };
+
+    it('drops a scheduled delivery report', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+
+      await client.disconnectUser();
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('neither retries a report in flight at disconnect nor sends what queued behind it', async () => {
+      let rejectInFlight!: (error: unknown) => void;
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(
+          () => new Promise((_resolve, reject) => (rejectInFlight = reject)),
+        )
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(1);
+      // Arrives while the request is in flight, so it waits in the next buffer.
+      seedCandidate(ensureChannel('queued'), 'q1', 2000);
+
+      await client.disconnectUser();
+      rejectInFlight({ status: 500 });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the next user report delivery while the previous request is still in flight', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(() => new Promise(() => undefined))
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      const next = ensureChannel('next');
+      seedCandidate(next, 'n1', 2000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(2);
+      expect(markDeliveredSpy).toHaveBeenLastCalledWith({
+        latest_delivered_messages: [{ cid: next.cid, id: 'n1' }],
+      });
+    });
+
+    it("keeps the next user's queue when the previous user's report succeeds late", async () => {
+      let resolvePrevious!: (value: unknown) => void;
+      let resolveNext!: (value: unknown) => void;
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(
+          () => new Promise((resolve) => (resolvePrevious = resolve)),
+        )
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)))
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      seedCandidate(ensureChannel('next'), 'n1', 2000);
+      await vi.advanceTimersByTimeAsync(1000);
+      // Arrives while the next user's report is in flight, so it waits in the next buffer.
+      const queued = ensureChannel('queued');
+      seedCandidate(queued, 'q1', 3000);
+
+      resolvePrevious({});
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(2);
+
+      resolveNext({});
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(3);
+      expect(markDeliveredSpy).toHaveBeenLastCalledWith({
+        latest_delivered_messages: [{ cid: queued.cid, id: 'q1' }],
+      });
+    });
+
+    it("keeps the next user's candidate when the previous user's mark-read resolves late", async () => {
+      let resolveMarkRead!: (value: unknown) => void;
+      const previous = ensureChannel('shared');
+      vi.spyOn(previous, 'markRead').mockImplementation(
+        () => new Promise((resolve) => (resolveMarkRead = resolve)) as any,
+      );
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const markRead = client.messageDeliveryReporter.markRead(previous);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      const next = ensureChannel('shared');
+      seedCandidate(next, 'n1', 2000);
+      resolveMarkRead({ event: {} });
+      await markRead;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: next.cid, id: 'n1' }],
+      });
+    });
+
+    it('drops a pending trailing mark-read', async () => {
+      const target = ensureChannel('throttled');
+      const markReadSpy = vi.spyOn(target, 'markRead').mockResolvedValue({} as any);
+      client.messageDeliveryReporter.throttledMarkRead(target);
+      client.messageDeliveryReporter.throttledMarkRead(target);
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+
+      await client.disconnectUser();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+    });
+  });
 });
