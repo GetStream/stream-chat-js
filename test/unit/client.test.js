@@ -392,6 +392,23 @@ describe('Client createGuest', () => {
 		expect(authTypeDuringRequest).to.equal('jwt');
 		expect(client.tokenManager.token).to.equal(token);
 	});
+
+	it('should keep an anonymous client anonymous', async () => {
+		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
+		await client.tokenManager.setTokenOrProvider('', { id: '!anon', anon: true });
+
+		let authTypeDuringRequest;
+		sinon.stub(ChatApi.prototype, 'createGuest').callsFake(async () => {
+			authTypeDuringRequest = client.getAuthType();
+			return guestResponse;
+		});
+
+		await client.createGuest({ user: { id: 'guest-1' } });
+
+		expect(authTypeDuringRequest).to.equal('anonymous');
+		expect(client.anonymous).to.be.true;
+		expect(client.tokenManager.user).to.deep.equal({ id: '!anon', anon: true });
+	});
 });
 
 describe('Client connection.ok hello event', () => {

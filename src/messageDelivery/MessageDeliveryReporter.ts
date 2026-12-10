@@ -45,6 +45,13 @@ export const DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG: MessageDeliveryReporterCo
 const isChannel = (item: Channel | Thread): item is Channel => item instanceof Channel;
 const isThread = (item: Channel | Thread): item is Thread => item instanceof Thread;
 
+/**
+ * Whether the server keeps no read or delivery state for the connected user, which is the case for
+ * an anonymous user (`client.anonymous`). A mark-read or mark-delivered request then stores nothing:
+ * the channel never reads as caught up, and every new message would send another request.
+ */
+const keepsNoReceiptStateOnServer = (client: StreamChat) => client.anonymous;
+
 type MessageId = string;
 type ChannelThreadCompositeId = string;
 
@@ -254,12 +261,15 @@ export class MessageDeliveryReporter {
 
   /**
    * Records each collection's latest undelivered message and schedules a report if none is
-   * pending. For WS handling (`message.new`) and for ingesting channel query results.
+   * pending. For WS handling (`message.new`) and for ingesting channel query results. Nothing is
+   * tracked for an anonymous user (`client.anonymous`), as the server keeps no delivery state for
+   * them.
    *
    * @param collections - The channels or threads whose candidates should be synced.
    */
   public syncDeliveredCandidates(collections: (Channel | Thread)[]) {
     if (this.client.user?.privacy_settings?.delivery_receipts?.enabled === false) return;
+    if (keepsNoReceiptStateOnServer(this.client)) return;
     for (const c of collections) this.trackDeliveredCandidate(c);
     this.announceDeliveryBuffered();
   }
@@ -335,7 +345,9 @@ export class MessageDeliveryReporter {
 
   /**
    * Marks the channel or thread read. With read events off (`channel.readEventsEnabled`) no request
-   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set.
+   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set. No request goes
+   * out for an anonymous user (`client.anonymous`) either, as the server keeps no read state for
+   * them; with read events on, their local unread count is left as it is.
    *
    * @param collection - The channel or thread to mark as read.
    * @param options - Flags forwarded to the underlying `markRead` call.
@@ -344,6 +356,12 @@ export class MessageDeliveryReporter {
   public markRead = async (collection: Channel | Thread, options?: MarkReadRequest) => {
     const isThreadCollection = isThread(collection);
     const channel = isThreadCollection ? collection.channel : collection;
+    // A registered `markReadRequest` handler is skipped too, as it usually forwards to
+    // `channel.markRead()`. With read events off the usual rules below apply: no request goes out
+    // unless a handler sends one, and a channel with `localUnreadCountEnabled` resets its local count.
+    if (keepsNoReceiptStateOnServer(this.client) && channel.readEventsEnabled) {
+      return null;
+    }
     const requestOptions = isThreadCollection
       ? { ...options, thread_id: collection.id }
       : options;
