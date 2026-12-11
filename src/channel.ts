@@ -233,6 +233,11 @@ export class Channel extends ChannelApi {
   isTyping: boolean;
   /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
+  /**
+   * Set by a rewind while a query of the channel was in flight, whose response may predate it: once
+   * no query is left, a watched channel reloads and an unwatched one queries its newest page.
+   */
+  private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1811,6 +1816,8 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
+      // its request settled before this point, while the guard above still refused a reload
+      this.followUpRewindDuringQuery();
     }
   }
 
@@ -2128,7 +2135,31 @@ export class Channel extends ChannelApi {
       return await run();
     } finally {
       this._channelQueriesInFlight -= 1;
+      this.followUpRewindDuringQuery();
     }
+  }
+
+  /** Runs what a rewind during a query asked for, once no query or reload of the channel is left. */
+  private followUpRewindDuringQuery() {
+    const followUp = this._rewoundDuringQuery;
+    if (!followUp || this.isQueryingChannel || this._reloading) return;
+    this._rewoundDuringQuery = null;
+    if (this.pendingDisposal) return;
+    runDetached(
+      followUp === 'reload' ? this.reload() : this.queryNewestPageWithoutWatch(),
+      {
+        context: 'rewoundDuringQuery',
+      },
+    );
+  }
+
+  /** Queries the newest page and places it without starting a watch. */
+  private queryNewestPageWithoutWatch() {
+    return this.runChannelQuery(
+      { state: true, watch: false, presence: false },
+      undefined,
+      { placeMessages: true },
+    );
   }
 
   /**
@@ -2854,6 +2885,53 @@ export class Channel extends ChannelApi {
           this.pinnedMessagesPaginator.ingestItem(formattedMessage);
         }
 
+        break;
+      }
+      // `channel.rewound` reaches watchers, `notification.channel_rewound` the members that are
+      // connected but not watching. The rewind hid every message created after the channel's new
+      // `last_message_at`, up to its `created_at`. The event's `unread_count` is the user's total.
+      case 'channel.rewound':
+      case 'notification.channel_rewound': {
+        if (event.channel) channel.data = { ...channel.data, ...event.channel };
+        if (!event.rewind) break;
+        const range = {
+          after: event.channel?.last_message_at,
+          upTo: event.rewind.created_at,
+        };
+        const { removed, removedFromHead, serverMessageLeft } =
+          this.messagePaginator.rewind(range);
+        // the newest visible message may not be loaded, so its time comes from the channel
+        this.messagePaginator.setQueriedLatestMessageAt(
+          event.channel?.last_message_at ?? null,
+        );
+        this.messagePaginator.forgetInUnreadSnapshot(removed);
+        this.pinnedMessagesPaginator.rewind(range);
+        if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
+
+        if (this.isQueryingChannel) {
+          // a response in flight may predate the rewind and place hidden messages again
+          this._rewoundDuringQuery =
+            event.type === 'channel.rewound'
+              ? 'reload'
+              : (this._rewoundDuringQuery ?? 'queryNewestPage');
+          break;
+        }
+        if (event.type !== 'channel.rewound') {
+          // Non-watchers get no reload, as it would start a watch. The newest page is queried only
+          // when the rewind left no server-confirmed message loaded and the server still has one.
+          const emptiedHead = removedFromHead && !serverMessageLeft;
+          const serverHasMessages = event.channel?.last_message_at != null;
+          if (emptiedHead && serverHasMessages) {
+            runDetached(this.queryNewestPageWithoutWatch(), {
+              context: 'channelRewound',
+            });
+          }
+          break;
+        }
+        if (removedFromHead) {
+          // the newest loaded messages lost some, so the list may be short or empty
+          runDetached(this.reload(), { context: 'channelRewound' });
+        }
         break;
       }
       case 'member.added':

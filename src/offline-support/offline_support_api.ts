@@ -28,6 +28,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   channelTracksReadLocally,
   formatMessage,
+  isServerConfirmedMessage,
   isThreadOnlyReply,
   runDetached,
 } from '../utils';
@@ -180,6 +181,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
   /** Deletes a channel's messages as `channel.truncated` would, cascading to their reactions. */
   abstract deleteMessagesForChannel: OfflineDBApi['deleteMessagesForChannel'];
+
+  /**
+   * Deletes a channel's messages created in a range, as a rewind hides them, cascading to their
+   * reactions. The messages in `keepMessageIds` stay.
+   */
+  abstract deleteMessagesForChannelInRange: OfflineDBApi['deleteMessagesForChannelInRange'];
 
   /** Deletes all pending tasks of a message (pending tasks table only). */
   abstract dropPendingTasks: OfflineDBApi['dropPendingTasks'];
@@ -885,6 +892,75 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   };
 
   /**
+   * Deletes the messages a rewind hid (created after the channel's new `last_message_at`, up to the
+   * rewind's `created_at`), stores the channel's new data and, for a loaded channel, the own read
+   * with the unread count the channel lowered.
+   *
+   * @param payload.event - The WS event we are trying to process.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public handleChannelRewoundEvent = async ({
+    event,
+    execute = true,
+  }: {
+    event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>;
+    execute?: boolean;
+  }) => {
+    const { channel, rewind } = event;
+    if (!channel || !rewind) return [];
+    const { cid } = channel;
+
+    let queries = [
+      ...(await this.deleteMessagesForChannelInRange({
+        cid,
+        after: channel.last_message_at,
+        upTo: rewind.created_at,
+        // the rewind keeps unsent messages in memory, as the server never had them
+        keepMessageIds: this.client.messageStore
+          .values()
+          .filter((message) => message.cid === cid && !isServerConfirmedMessage(message))
+          .map(({ id }) => id),
+        execute: false,
+      })),
+      ...(await this.upsertChannelData({ channel, execute: false })),
+    ];
+
+    // As in `handleChannelTruncatedEvent`, only for a loaded channel that tracks reads; unlike it,
+    // only with an own read, since the rewind stores the count the channel lowered.
+    const ownUser = this.client.user;
+    const activeChannel = this.client.channelManager.get(cid);
+    const tracksReadLocally = channelTracksReadLocally(activeChannel);
+    const ownRead = ownUser && activeChannel?.state.read[ownUser.id];
+    if (ownUser && ownRead && (activeChannel.readEventsEnabled || tracksReadLocally)) {
+      queries = [
+        ...queries,
+        ...(await this.upsertReads({
+          cid,
+          execute: false,
+          reads: [
+            {
+              last_read: ownRead.last_read,
+              last_read_message_id: ownRead.last_read_message_id,
+              unread_messages: ownRead.unread_messages,
+              user: {
+                ...ownUser,
+                blocked_user_ids: ownUser.blocked_user_ids ?? [],
+              } as UserResponse,
+            },
+          ],
+        })),
+      ];
+    }
+
+    if (execute) {
+      await this.executeSqlBatch(queries);
+    }
+
+    return queries;
+  };
+
+  /**
    * Maps `reaction.new`, `.updated` and `.deleted` to the matching reaction write.
    *
    * @param payload.event - The WS event we are trying to process.
@@ -1091,6 +1167,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
     if (type === 'channel.truncated') {
       return await this.handleChannelTruncatedEvent({ event, execute });
+    }
+
+    if (type === 'channel.rewound' || type === 'notification.channel_rewound') {
+      return await this.handleChannelRewoundEvent({ event, execute });
     }
 
     return [];

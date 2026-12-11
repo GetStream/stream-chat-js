@@ -1736,6 +1736,200 @@ describe('Threads 2.0', () => {
         });
       });
 
+      describe('Event: channel.rewound', () => {
+        const at = (minute: number) =>
+          convertDateToTimestamp(new Date(Date.UTC(2020, 0, 1, 0, minute, 0)));
+        // the rewind kept the channel up to minute 2 and hid everything after it, up to minute 5
+        const rewoundEvent = (
+          type: 'channel.rewound' | 'notification.channel_rewound',
+        ) => ({
+          type,
+          cid: channel.cid,
+          channel: { last_message_at: at(2) },
+          rewind: {
+            id: 'rewind-id',
+            message_id: 'target',
+            inclusive: false,
+            hidden_count_at_rewind: 1,
+            created_at: at(5),
+          },
+        });
+        const threadWith = ({
+          parentAt,
+          lastReplyAt,
+          channelOverrides,
+        }: {
+          parentAt: number;
+          lastReplyAt: number;
+          channelOverrides?: Partial<ChannelResponse>;
+        }) =>
+          createTestThread({
+            channelOverrides,
+            latest_replies: [],
+            last_message_at: at(lastReplyAt),
+            parentMessageOverrides: { id: uuidv4(), created_at: at(parentAt) },
+          });
+        const isStale = (thread: Thread) => thread.state.getLatestValue().isStateStale;
+        const register = (...threads: Thread[]) => {
+          client.threads.registerSubscriptions();
+          threads.forEach((thread) => client.threads.register(thread));
+        };
+
+        it('flags a thread stale when it has a reply newer than the kept messages', () => {
+          const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(isStale(thread)).toBe(true);
+        });
+
+        it('does the same for a member who is not watching', () => {
+          const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('notification.channel_rewound'));
+
+          expect(isStale(thread)).toBe(true);
+        });
+
+        it('leaves a thread whose replies are all among the kept messages', () => {
+          const thread = threadWith({ parentAt: 1, lastReplyAt: 2 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(isStale(thread)).toBe(false);
+        });
+
+        it('records parentHiddenAt, without flagging stale, when the rewind hid the parent', () => {
+          const thread = threadWith({ parentAt: 3, lastReplyAt: 4 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('notification.channel_rewound'));
+
+          expect(thread.state.getLatestValue().parentHiddenAt).toBe(at(5));
+          expect(isStale(thread)).toBe(false);
+        });
+
+        it('leaves the parent of a thread started after the rewind', () => {
+          const thread = threadWith({ parentAt: 6, lastReplyAt: 7 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(thread.state.getLatestValue().parentHiddenAt).toBeNull();
+        });
+
+        it('takes a thread whose parent the rewind hid out of the list', () => {
+          const hidden = threadWith({ parentAt: 3, lastReplyAt: 4 });
+          const kept = threadWith({ parentAt: 1, lastReplyAt: 2 });
+          client.threads.registerSubscriptions();
+          client.threads.paginator.setItems({
+            isFirstPage: true,
+            isLastPage: true,
+            valueOrFactory: [hidden, kept],
+          });
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(client.threads.paginator.items).toEqual([kept]);
+        });
+
+        it('keeps parentHiddenAt through a reload response that predates the rewind', async () => {
+          const thread = threadWith({ parentAt: 3, lastReplyAt: 4 });
+          register(thread);
+          let respond: (
+            value: ReturnType<typeof createGetThreadResponse>,
+          ) => void = () => {};
+          sinon.stub(client, 'getThread').returns(
+            new Promise((resolve) => {
+              respond = resolve;
+            }) as never,
+          );
+          const reloading = thread.reload();
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+          respond(
+            createGetThreadResponse({
+              parentMessageOverrides: { id: thread.id, created_at: at(3) },
+            }),
+          );
+          await reloading;
+
+          expect(thread.state.getLatestValue().parentHiddenAt).toBe(at(5));
+        });
+
+        it('does not reload a thread whose parent the rewind hid', async () => {
+          const thread = threadWith({ parentAt: 3, lastReplyAt: 4 });
+          register(thread);
+          const stub = sinon.stub(client, 'getThread');
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          await thread.reload();
+
+          expect(stub.called).toBe(false);
+        });
+
+        describe('during a reload', () => {
+          const reloadInFlight = (thread: Thread) => {
+            let respond: () => void = () => {};
+            sinon.stub(client, 'getThread').returns(
+              new Promise((resolve) => {
+                respond = () =>
+                  resolve(
+                    createGetThreadResponse({
+                      parentMessageOverrides: { id: thread.id, created_at: at(1) },
+                    }) as never,
+                  );
+              }) as never,
+            );
+            const reloading = thread.reload();
+            return async () => {
+              respond();
+              await reloading;
+            };
+          };
+
+          it('flags the thread stale again after a reload the rewind landed during', async () => {
+            const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+            register(thread);
+            thread.state.partialNext({ isStateStale: true });
+            const finishReload = reloadInFlight(thread);
+
+            client.dispatchEvent(rewoundEvent('channel.rewound'));
+            await finishReload();
+
+            expect(isStale(thread)).toBe(true);
+          });
+
+          it('leaves the thread fresh after a reload no rewind landed during', async () => {
+            const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
+            register(thread);
+            thread.state.partialNext({ isStateStale: true });
+            const finishReload = reloadInFlight(thread);
+
+            await finishReload();
+
+            expect(isStale(thread)).toBe(false);
+          });
+        });
+
+        it('leaves the threads of other channels', () => {
+          const otherId = uuidv4();
+          const thread = threadWith({
+            parentAt: 1,
+            lastReplyAt: 3,
+            channelOverrides: { id: otherId, cid: `${channelResponse.type}:${otherId}` },
+          });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(isStale(thread)).toBe(false);
+        });
+      });
+
       describe('channel watch status', () => {
         // What sets `watchStatus` (stopWatching, a dropped connection) is pinned in channel.test.js.
         it('marks the thread stale when this client stops watching its channel', () => {

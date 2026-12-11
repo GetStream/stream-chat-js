@@ -11,7 +11,7 @@ import {
 import type { LocalMessage, TimestampNS, UserResponse } from '../../types';
 import type { EntityStoreChangeBatch } from '../../entityStore/EntityStore';
 import { asTimestampNS, nsToDate } from '../../utils/time';
-import { isThreadOnlyReply } from '../../utils';
+import { isServerConfirmedMessage, isThreadOnlyReply } from '../../utils';
 import { StateStore } from '@stream-io/state-store';
 
 export type {
@@ -176,7 +176,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
    */
   private get latestServerMessageAt(): TimestampNS | null {
     const { latestMessage } = this.aggregateState.getLatestValue();
-    const isUnsent = !!latestMessage && !this.isServerConfirmedMessage(latestMessage);
+    const isUnsent = !!latestMessage && !isServerConfirmedMessage(latestMessage);
     return this.latestMessageAtIncluding(
       isUnsent || this.isSkippedSystemMessage(latestMessage)
         ? this.recomputeLatestMessage({
@@ -334,7 +334,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
     if (!head || queriedLatestMessageAt === null) return;
     let headNewestAt: TimestampNS | null = null;
     for (const message of this.intervalToItems(head)) {
-      if (!this.isServerConfirmedMessage(message)) continue;
+      if (!isServerConfirmedMessage(message)) continue;
       const createdAt = getMessageCreatedAtTimestamp(message);
       if (createdAt !== null && (headNewestAt === null || createdAt > headNewestAt))
         headNewestAt = createdAt;
@@ -593,6 +593,37 @@ export class MessagePaginator extends MessageIntervalPaginator {
   }
 
   /**
+   * Keeps the unread snapshot for the messages that remain after `removed` were taken out of the
+   * list: an ID pointing at a removed message is cleared, and the count loses the removed messages
+   * it counted (newer than `lastReadAt` and counted as unread by the channel's rule, soft-deleted
+   * ones aside, as for the own unread count).
+   */
+  forgetInUnreadSnapshot(removed: LocalMessage[]) {
+    if (!removed.length) return;
+    const { firstUnreadMessageId, lastReadAt, lastReadMessageId, unreadCount } =
+      this.unreadStateSnapshot.getLatestValue();
+    const removedIds = new Set(removed.map(({ id }) => id));
+    const removedUnread =
+      lastReadAt == null
+        ? 0
+        : removed.filter(
+            (message) =>
+              message.type !== 'deleted' &&
+              message.created_at > lastReadAt &&
+              this.channel._countMessageAsUnread(message),
+          ).length;
+    this.setUnreadSnapshot({
+      firstUnreadMessageId:
+        firstUnreadMessageId && removedIds.has(firstUnreadMessageId)
+          ? null
+          : firstUnreadMessageId,
+      lastReadMessageId:
+        lastReadMessageId && removedIds.has(lastReadMessageId) ? null : lastReadMessageId,
+      unreadCount: Math.max(0, unreadCount - removedUnread),
+    });
+  }
+
+  /**
    * The still-loaded message with the greatest `created_at` that `counts` (by default
    * {@link shouldAdvanceLatestMessage}), from the interval that reaches the newest message and the
    * {@link logicalHeadItemsSinceQueriedLatestMessageAt}. An interval reached by a jump is not
@@ -618,7 +649,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
       ...this.logicalHeadItemsSinceQueriedLatestMessageAt,
     ]) {
       if (item.id === excludeId || !counts(item)) continue;
-      if (serverConfirmedOnly && !this.isServerConfirmedMessage(item)) continue;
+      if (serverConfirmedOnly && !isServerConfirmedMessage(item)) continue;
       const timestamp = getMessageCreatedAtTimestamp(item);
       if (timestamp === null || timestamp <= latestTimestamp) continue;
       latest = item;
