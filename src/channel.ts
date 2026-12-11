@@ -23,6 +23,11 @@ import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/l
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
 import { CORE_NOTIFICATION_TYPE } from './notifications';
+import { VOICE_TRANSCRIPT_REQUEST_ERROR_REASON } from './voiceTranscription/constants';
+import {
+  hasUnstartedVoiceRecording,
+  mergeVoiceTranscripts,
+} from './voiceTranscription/transcribeResponse';
 import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import {
   channelCanScheduleMessages,
@@ -665,8 +670,14 @@ export class Channel extends ChannelApi {
    * transcription is off or a recording sent before it was turned on. The transcript arrives later
    * in each recording's `voice_transcript`, with `message.updated`.
    *
-   * Sends nothing without the `transcribe-voice-message` capability. Not queued while offline: a
-   * failed request adds a `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` error notification.
+   * The response's transcripts are merged into the message the client holds before this resolves,
+   * so each recording already shows `pending`, or its final transcript when the server had one and
+   * sends no event for it. A merge never replaces a final transcript with `pending`.
+   *
+   * Sends nothing without the `transcribe-voice-message` capability. Not queued while offline. Adds a
+   * `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` error notification when the request fails
+   * (`metadata.reason` `'request_failed'`), or when the server started no transcript for a voice
+   * recording (`'not_started'`). Either way the recording can be requested again.
    *
    * @param args - `({ id })`: the message ID.
    * @returns The server response, or `null` when no request went out or it failed.
@@ -681,19 +692,57 @@ export class Channel extends ChannelApi {
       return null;
     }
 
-    try {
-      return await this.getClient().transcribeMessage(...args);
-    } catch (error) {
-      this.getClient().notifications.addError({
-        message: 'Transcription failed',
-        origin: { emitter: 'Channel', context: { channel: this, messageId } },
-        options: {
-          originalError: error instanceof Error ? error : undefined,
-          type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
-        },
+    const response = await this.getClient()
+      .transcribeMessage(...args)
+      .catch((error: unknown) => {
+        this.getClient().notifications.addError({
+          message: 'Transcription failed',
+          origin: { emitter: 'Channel', context: { channel: this, messageId } },
+          options: {
+            metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.RequestFailed },
+            originalError: error instanceof Error ? error : undefined,
+            type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+          },
+        });
+        return null;
       });
-      return null;
+    if (!response) return null;
+
+    this.applyTranscribeResponse(messageId, response.message);
+    return response;
+  }
+
+  private applyTranscribeResponse(
+    messageId: string,
+    message: MessageResponse | undefined,
+  ) {
+    if (!message) return;
+
+    const client = this.getClient();
+    const { messageStore } = client;
+    const held = messageStore.get(messageId);
+    const merged = held && mergeVoiceTranscripts(held, message);
+
+    if (merged && merged !== held) {
+      messageStore.upsert(merged);
+      messageStore.flushSubscribers(messageId);
+      client.offlineDb?.executeQuerySafely(
+        (db) =>
+          db.upsertMessageWithChannelGuard({ message: { ...merged, cid: this.cid } }),
+        { method: 'channel:transcribeMessage' },
+      );
     }
+
+    if (!hasUnstartedVoiceRecording(merged ?? message)) return;
+
+    client.notifications.addError({
+      message: 'Transcription not started',
+      origin: { emitter: 'Channel', context: { channel: this, messageId } },
+      options: {
+        metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.NotStarted },
+        type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+      },
+    });
   }
 
   async deleteReaction(...args: Parameters<ChatApi['deleteReaction']>) {

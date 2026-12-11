@@ -6,8 +6,8 @@ import {
 } from './constants';
 
 export type GetVoiceTranscriptStatusParams = {
-  /** The voice recording attachment. */
-  attachment: Pick<Attachment, 'voice_transcript'>;
+  /** The voice recording attachment. A recording without an `asset_url` is never requestable. */
+  attachment: Pick<Attachment, 'asset_url' | 'voice_transcript'>;
   /**
    * Whether the user can request a transcript: the channel grants `transcribe-voice-message` and
    * the message is on the server.
@@ -31,5 +31,7 @@ export const getVoiceTranscriptStatus = ({
   }
   // final, without text or error: `completed`, or stored before the status existed
   if (transcript) return VOICE_TRANSCRIPT_STATUS.NoSpeech;
-  return canRequest ? VOICE_TRANSCRIPT_STATUS.Requestable : VOICE_TRANSCRIPT_STATUS.None;
+  return canRequest && attachment.asset_url
+    ? VOICE_TRANSCRIPT_STATUS.Requestable
+    : VOICE_TRANSCRIPT_STATUS.None;
 };

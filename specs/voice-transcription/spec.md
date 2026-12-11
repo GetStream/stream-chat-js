@@ -11,16 +11,16 @@ Sources: backend `lib/monolith/controllers/commonpayloads/attachment_transcript.
 5. Paginator: none.
 6. Paginators: none.
 7. Manager: none.
-8. Store: none. `voice_transcript` is a field of the attachment, so every writer of the message (events, queries, action responses) carries it; an incoming copy without it means the server has no transcript.
+8. Store: `voice_transcript` is a field of the attachment, so every writer of the message (events, queries, action responses) carries it; an incoming copy without it means the server has no transcript. `channel.transcribeMessage()` merges the response's transcripts into the held message by attachment position (`mergeVoiceTranscripts`), then flushes and persists it. A merge only moves a recording forward (none, then `pending`, then final), never back. It matches by position because the response's `asset_url` can be re-signed on another host than the held copy's.
 9. Events: none of its own. `message.updated` carries the transcript (and, for an on-demand request, the server's `pending` status) through the existing message paths.
-10. Optimistic updates: none. The server writes `pending` and sends `message.updated` when a transcript is requested, so the client keeps no request state. The UI covers the round trip between the tap and that event itself.
+10. Optimistic updates: none. The server writes `pending` and sends `message.updated` when a transcript is requested, so the client keeps no request state. Some answers send no event (a recording the server had already transcribed, one already pending), so the response is merged before `transcribeMessage()` resolves. The UI covers only the request in flight; after it resolves, the held message is authoritative.
 11. Offline: not queued. A request made offline fails and adds a notification; the recording can be requested again. The transcript is part of the attachment JSON, so the offline DB stores it with every message write. `handleMessageUpdatedEvent` now skips only thread-only replies, as `handleNewMessage` does, so a reply also shown in the channel gets its transcript (and edits) stored.
 12. Recovery: none of its own. A reload refreshes the messages and their transcripts.
 13. Composer: none.
 
-Errors: a failed `transcribeMessage` request → `client.notifications.addError()` with `CORE_NOTIFICATION_TYPE.messageTranscribeFailed`; a failed transcription → `voice_transcript.status: 'failed'` with `error` (`too_large`, `unsupported_format`, `unavailable`, older values), shown as unavailable for every code.
-Existing code paths affected: `AbstractOfflineDB.handleMessageUpdatedEvent`.
+Errors: a failed `transcribeMessage` request → `client.notifications.addError()` with `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` and `metadata.reason` `VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.RequestFailed`; a 200 that leaves an uploaded voice recording without `voice_transcript` (the server started nothing, as when the stored and re-signed `asset_url` differ) → the same type with `NotStarted`; a failed transcription → `voice_transcript.status: 'failed'` with `error` (`too_large`, `unsupported_format`, `unavailable`, older values), shown as unavailable for every code.
+Existing code paths affected: `AbstractOfflineDB.handleMessageUpdatedEvent`; `getVoiceTranscriptStatus` (a recording without `asset_url` is never `requestable`).
 Neighbouring features: message previews and search do not read transcripts; the offline DB stores them with the attachments.
-New concepts inside existing services: `channel.transcribeMessage()` (Channel); `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` (notifications).
+New concepts inside existing services: `channel.transcribeMessage()` (Channel); `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` and `VOICE_TRANSCRIPT_REQUEST_ERROR_REASON` (notifications).
 New services: none.
 Open decisions: the language line ("Transcribed in …") is hidden in every Figma variant, so neither the LLC nor the RN UI exposes it.

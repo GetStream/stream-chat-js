@@ -34,7 +34,11 @@ export const CORE_NOTIFICATION_TYPE = {
   messageJumpToLatestFailed: 'api:message:jumpToLatest:failed',
   /** The message stays in the list, marked failed. */
   messageSendFailed: 'api:message:send:failed',
-  /** The transcription request failed; the recording can be requested again. */
+  /**
+   * A transcription request failed or started nothing. Carries `metadata.reason`
+   * (`VOICE_TRANSCRIPT_REQUEST_ERROR_REASON`: `'request_failed' | 'not_started'`). The recording can
+   * be requested again.
+   */
   messageTranscribeFailed: 'api:message:transcribe:failed',
   /** The edit is kept on the message, marked failed. */
   messageUpdateFailed: 'api:message:update:failed',
