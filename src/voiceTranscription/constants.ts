@@ -31,12 +31,16 @@ export type VoiceTranscriptStatus =
  * Why `channel.transcribeMessage()` added a `CORE_NOTIFICATION_TYPE.messageTranscribeFailed`
  * notification, in its `metadata.reason`. Either way the recording can be requested again.
  */
-export const VOICE_TRANSCRIPT_REQUEST_ERROR_REASON = {
-  /** The server accepted the request but started no transcript for a voice recording. */
+export const VoiceTranscriptRequestErrorReason = {
+  /**
+   * The response shows no transcript started for a voice recording. The server answers this way
+   * when it starts nothing, and also when its write of `pending` failed or raced another request,
+   * in which case the transcript still arrives with `message.updated`.
+   */
   NotStarted: 'not_started',
   /** The request failed or never reached the server. */
   RequestFailed: 'request_failed',
 } as const;
 
 export type VoiceTranscriptRequestErrorReason =
-  (typeof VOICE_TRANSCRIPT_REQUEST_ERROR_REASON)[keyof typeof VOICE_TRANSCRIPT_REQUEST_ERROR_REASON];
+  (typeof VoiceTranscriptRequestErrorReason)[keyof typeof VoiceTranscriptRequestErrorReason];

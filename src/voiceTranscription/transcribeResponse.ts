@@ -2,7 +2,7 @@ import { isVoiceRecordingAttachment } from '../messageComposer/attachmentIdentit
 import type { Attachment, LocalMessage, MessageResponse } from '../types';
 import { VOICE_TRANSCRIPT_SERVER_STATUS } from './constants';
 
-const TRANSCRIPT_RANK = { Final: 2, None: 0, Pending: 1 } as const;
+const TRANSCRIPT_RANK = { None: 0, Pending: 1, Final: 2 } as const;
 
 const getTranscriptRank = ({ voice_transcript }: Attachment) => {
   if (!voice_transcript) return TRANSCRIPT_RANK.None;
@@ -12,11 +12,16 @@ const getTranscriptRank = ({ voice_transcript }: Attachment) => {
   return TRANSCRIPT_RANK.Final;
 };
 
+const isSameRecording = (held: Attachment, server: Attachment) =>
+  isVoiceRecordingAttachment(held) &&
+  isVoiceRecordingAttachment(server) &&
+  held.title === server.title &&
+  held.custom?.duration === server.custom?.duration;
+
 const getMergedAttachment = (held: Attachment, server: Attachment | undefined) => {
   if (
     !server ||
-    !isVoiceRecordingAttachment(held) ||
-    !isVoiceRecordingAttachment(server) ||
+    !isSameRecording(held, server) ||
     getTranscriptRank(server) <= getTranscriptRank(held)
   ) {
     return held;

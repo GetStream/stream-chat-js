@@ -23,7 +23,7 @@ import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/l
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
 import { CORE_NOTIFICATION_TYPE } from './notifications';
-import { VOICE_TRANSCRIPT_REQUEST_ERROR_REASON } from './voiceTranscription/constants';
+import { VoiceTranscriptRequestErrorReason } from './voiceTranscription/constants';
 import {
   hasUnstartedVoiceRecording,
   mergeVoiceTranscripts,
@@ -676,8 +676,9 @@ export class Channel extends ChannelApi {
    *
    * Sends nothing without the `transcribe-voice-message` capability. Not queued while offline. Adds a
    * `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` error notification when the request fails
-   * (`metadata.reason` `'request_failed'`), or when the server started no transcript for a voice
-   * recording (`'not_started'`). Either way the recording can be requested again.
+   * (`metadata.reason` `'request_failed'`), or when the response shows no transcript started for a
+   * voice recording (`'not_started'`; see `VoiceTranscriptRequestErrorReason.NotStarted`). Either
+   * way the recording can be requested again.
    *
    * @param args - `({ id })`: the message ID.
    * @returns The server response, or `null` when no request went out or it failed.
@@ -699,7 +700,7 @@ export class Channel extends ChannelApi {
           message: 'Transcription failed',
           origin: { emitter: 'Channel', context: { channel: this, messageId } },
           options: {
-            metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.RequestFailed },
+            metadata: { reason: VoiceTranscriptRequestErrorReason.RequestFailed },
             originalError: error instanceof Error ? error : undefined,
             type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
           },
@@ -739,7 +740,7 @@ export class Channel extends ChannelApi {
       message: 'Transcription not started',
       origin: { emitter: 'Channel', context: { channel: this, messageId } },
       options: {
-        metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.NotStarted },
+        metadata: { reason: VoiceTranscriptRequestErrorReason.NotStarted },
         type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
       },
     });

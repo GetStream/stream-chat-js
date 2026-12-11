@@ -8,7 +8,7 @@ import {
   getVoiceTranscriptStatus,
   type MessageResponse,
   type StreamChat,
-  VOICE_TRANSCRIPT_REQUEST_ERROR_REASON,
+  VoiceTranscriptRequestErrorReason,
   VOICE_TRANSCRIPT_STATUS,
 } from '../../../src';
 import {
@@ -24,6 +24,11 @@ const recording = (voice_transcript?: Attachment['voice_transcript']): Attachmen
   type: 'voiceRecording',
   ...(voice_transcript && { voice_transcript }),
 });
+
+const namedRecording = (
+  title: string,
+  voice_transcript?: Attachment['voice_transcript'],
+): Attachment => ({ ...recording(voice_transcript), custom: { duration: 3.2 }, title });
 
 const image: Attachment = {
   image_url: 'https://cdn.example.com/photo.jpg',
@@ -131,6 +136,34 @@ describe('mergeVoiceTranscripts', () => {
 
     expect(merged.attachments?.[0]).toBe(held.attachments?.[0]);
     expect(merged.attachments?.[1].voice_transcript).toEqual({ status: 'pending' });
+  });
+
+  it('leaves recordings an edit reordered alone', () => {
+    const held = heldMessage([
+      namedRecording('b'),
+      namedRecording('a', { text: 'A text' }),
+    ]);
+
+    const merged = mergeVoiceTranscripts(
+      held,
+      serverMessage([
+        namedRecording('a', { text: 'A text' }),
+        namedRecording('b', { status: 'pending' }),
+      ]),
+    );
+
+    expect(merged).toBe(held);
+  });
+
+  it('leaves recordings an edit moved by removing an earlier one alone', () => {
+    const held = heldMessage([namedRecording('b')]);
+
+    const merged = mergeVoiceTranscripts(
+      held,
+      serverMessage([namedRecording('a', { status: 'pending' }), namedRecording('b')]),
+    );
+
+    expect(merged).toBe(held);
   });
 
   it('returns the held message when nothing changes', () => {
@@ -251,7 +284,7 @@ describe('Channel.transcribeMessage', () => {
 
     const [notification] = client.notifications.notifications;
     expect(notification).toMatchObject({
-      metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.NotStarted },
+      metadata: { reason: VoiceTranscriptRequestErrorReason.NotStarted },
       severity: 'error',
       type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
     });
@@ -267,9 +300,13 @@ describe('Channel.transcribeMessage', () => {
 
     expect(heldAttachments()?.[0].voice_transcript).toEqual({ status: 'pending' });
     expect(client.notifications.notifications).toHaveLength(1);
+    expect(client.notifications.notifications[0]).toMatchObject({
+      metadata: { reason: VoiceTranscriptRequestErrorReason.NotStarted },
+      type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+    });
   });
 
-  it('checks the response when the client does not hold the message', async () => {
+  it('reports not_started from the response when the client does not hold the message', async () => {
     respondWith([recording()]);
     const upsert = vi.spyOn(client.messageStore, 'upsert');
 
@@ -278,6 +315,10 @@ describe('Channel.transcribeMessage', () => {
     expect(upsert).not.toHaveBeenCalled();
     expect(client.messageStore.has('m1')).toBe(false);
     expect(client.notifications.notifications).toHaveLength(1);
+    expect(client.notifications.notifications[0]).toMatchObject({
+      metadata: { reason: VoiceTranscriptRequestErrorReason.NotStarted },
+      type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+    });
   });
 
   it('merges nothing and notifies nothing when the response has no message', async () => {
@@ -292,21 +333,27 @@ describe('Channel.transcribeMessage', () => {
     expect(client.notifications.notifications).toHaveLength(0);
   });
 
-  it('stores the merged message in the offline DB only when it changed', async () => {
+  it('stores the merged message under the channel in the offline DB only when it changed', async () => {
     const offlineDb = new MockOfflineDB({ client });
     client.setOfflineDBApi(offlineDb);
-    const executeQuerySafely = vi
-      .spyOn(offlineDb, 'executeQuerySafely')
-      .mockImplementation(() => undefined);
+    offlineDb.state.partialNext({ initialized: true, userId: 'me' });
+    const upsertMessage = vi
+      .spyOn(offlineDb, 'upsertMessageWithChannelGuard')
+      .mockResolvedValue([]);
     client.messageStore.upsert(heldMessage([recording()]));
     respondWith([recording({ status: 'pending' })]);
 
     await channel.transcribeMessage({ id: 'm1' });
     await channel.transcribeMessage({ id: 'm1' });
 
-    expect(executeQuerySafely).toHaveBeenCalledTimes(1);
-    expect(executeQuerySafely).toHaveBeenCalledWith(expect.any(Function), {
-      method: 'channel:transcribeMessage',
+    expect(upsertMessage).toHaveBeenCalledTimes(1);
+    expect(upsertMessage).toHaveBeenCalledWith({
+      message: expect.objectContaining({
+        attachments: [
+          expect.objectContaining({ voice_transcript: { status: 'pending' } }),
+        ],
+        cid: channel.cid,
+      }),
     });
   });
 
@@ -326,7 +373,7 @@ describe('Channel.transcribeMessage', () => {
 
     const [notification] = client.notifications.notifications;
     expect(notification).toMatchObject({
-      metadata: { reason: VOICE_TRANSCRIPT_REQUEST_ERROR_REASON.RequestFailed },
+      metadata: { reason: VoiceTranscriptRequestErrorReason.RequestFailed },
       originalError: error,
       severity: 'error',
       type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,

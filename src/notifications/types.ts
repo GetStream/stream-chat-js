@@ -36,7 +36,7 @@ export const CORE_NOTIFICATION_TYPE = {
   messageSendFailed: 'api:message:send:failed',
   /**
    * A transcription request failed or started nothing. Carries `metadata.reason`
-   * (`VOICE_TRANSCRIPT_REQUEST_ERROR_REASON`: `'request_failed' | 'not_started'`). The recording can
+   * (`VoiceTranscriptRequestErrorReason`: `'request_failed' | 'not_started'`). The recording can
    * be requested again.
    */
   messageTranscribeFailed: 'api:message:transcribe:failed',
