@@ -45,6 +45,13 @@ export const DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG: MessageDeliveryReporterCo
 const isChannel = (item: Channel | Thread): item is Channel => item instanceof Channel;
 const isThread = (item: Channel | Thread): item is Thread => item instanceof Thread;
 
+/**
+ * Whether the server keeps no read or delivery state for the connected user, which is the case for
+ * an anonymous user (`client.anonymous`). A mark-read or mark-delivered request then stores nothing:
+ * the channel never reads as caught up, and every new message would send another request.
+ */
+const keepsNoReceiptStateOnServer = (client: StreamChat) => client.anonymous;
+
 type MessageId = string;
 type ChannelThreadCompositeId = string;
 
@@ -72,6 +79,9 @@ export class MessageDeliveryReporter {
     DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG.markAsDeliveredBufferTimeoutMs;
   // Capped at `config.retryCountLimitForTimeoutIncrease`.
   protected requestRetryCount: number = 0;
+  // Advanced by `reset()`. Work queued before it (a request in flight, a throttled mark-read) compares
+  // the value it started with and does nothing once it changed.
+  private generation = 0;
 
   private readonly configController: ConfigController<MessageDeliveryReporterConfig>;
   get configState(): StateStore<MessageDeliveryReporterConfig> {
@@ -121,6 +131,26 @@ export class MessageDeliveryReporter {
   }: Pick<MessageDeliveryReporterConfig, 'markAsReadThrottleTimeoutMs'>) => {
     this.updateConfig({ markAsReadThrottleTimeoutMs });
   };
+
+  /**
+   * Drops everything queued for the connected user: the delivery candidates, the scheduled delivery
+   * report, the retry back-off and pending throttled mark-reads. A request already in flight still
+   * completes, but its outcome changes nothing here. The client calls it from `disconnectUser()`, so
+   * the next user reports nothing on the previous user's behalf. `throttledMarkRead` is replaced: a
+   * reference to it kept from before the reset does nothing.
+   */
+  public reset() {
+    this.generation += 1;
+    if (this.markDeliveredTimeout) clearTimeout(this.markDeliveredTimeout);
+    this.markDeliveredTimeout = null;
+    this.markDeliveredRequestPromise = null;
+    this.deliveryReportCandidates = new Map();
+    this.nextDeliveryReportCandidates = new Map();
+    this.resetBackOff();
+    this.throttledMarkRead = this.buildThrottledMarkRead(
+      this.config.markAsReadThrottleTimeoutMs,
+    );
+  }
 
   private get markDeliveredRequestInFlight() {
     return this.markDeliveredRequestPromise !== null;
@@ -254,12 +284,15 @@ export class MessageDeliveryReporter {
 
   /**
    * Records each collection's latest undelivered message and schedules a report if none is
-   * pending. For WS handling (`message.new`) and for ingesting channel query results.
+   * pending. For WS handling (`message.new`) and for ingesting channel query results. Nothing is
+   * tracked for an anonymous user (`client.anonymous`), as the server keeps no delivery state for
+   * them.
    *
    * @param collections - The channels or threads whose candidates should be synced.
    */
   public syncDeliveredCandidates(collections: (Channel | Thread)[]) {
     if (this.client.user?.privacy_settings?.delivery_receipts?.enabled === false) return;
+    if (keepsNoReceiptStateOnServer(this.client)) return;
     for (const c of collections) this.trackDeliveredCandidate(c);
     this.announceDeliveryBuffered();
   }
@@ -277,6 +310,7 @@ export class MessageDeliveryReporter {
     if (!latest_delivered_messages.length) return;
 
     const payload = { ...options, latest_delivered_messages };
+    const generation = this.generation;
 
     const postFlightReconcile = ({
       preventSchedulingRetry,
@@ -295,11 +329,13 @@ export class MessageDeliveryReporter {
     };
 
     const handleSuccess = () => {
+      if (generation !== this.generation) return;
       this.resetBackOff();
       postFlightReconcile();
     };
 
     const handleError = (error: StreamAPIError | Error) => {
+      if (generation !== this.generation) return;
       // Requeue the failed batch ahead of the remaining candidates, so it is retried first.
       const newDeliveryReportCandidates = new Map(sendBuffer);
       for (const [k, v] of this.deliveryReportCandidates.entries()) {
@@ -335,7 +371,9 @@ export class MessageDeliveryReporter {
 
   /**
    * Marks the channel or thread read. With read events off (`channel.readEventsEnabled`) no request
-   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set.
+   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set. No request goes
+   * out for an anonymous user (`client.anonymous`) either, as the server keeps no read state for
+   * them; with read events on, their local unread count is left as it is.
    *
    * @param collection - The channel or thread to mark as read.
    * @param options - Flags forwarded to the underlying `markRead` call.
@@ -344,6 +382,13 @@ export class MessageDeliveryReporter {
   public markRead = async (collection: Channel | Thread, options?: MarkReadRequest) => {
     const isThreadCollection = isThread(collection);
     const channel = isThreadCollection ? collection.channel : collection;
+    // A registered `markReadRequest` handler is skipped too, as it usually forwards to
+    // `channel.markRead()`. With read events off the usual rules below apply: no request goes out
+    // unless a handler sends one, and a channel with `localUnreadCountEnabled` resets its local count.
+    if (keepsNoReceiptStateOnServer(this.client) && channel.readEventsEnabled) {
+      return null;
+    }
+    const generation = this.generation;
     const requestOptions = isThreadCollection
       ? { ...options, thread_id: collection.id }
       : options;
@@ -375,8 +420,9 @@ export class MessageDeliveryReporter {
     }
 
     // A read implies delivery, so the candidate is dropped only if a request went out (a declining
-    // `markReadRequest` handler returns nothing).
-    if (result) this.removeCandidateFor(collection);
+    // `markReadRequest` handler returns nothing). After a `reset()` the buffers hold the next user's
+    // candidates, so they are left alone.
+    if (result && generation === this.generation) this.removeCandidateFor(collection);
     return result;
   };
 
@@ -385,6 +431,7 @@ export class MessageDeliveryReporter {
   // a shared one keeps only the latest call for its trailing edge and would drop another
   // collection's pending mark-read.
   private buildThrottledMarkRead = (intervalMs: number) => {
+    const generation = this.generation;
     const throttled = new WeakMap<
       Channel | Thread,
       (options?: MarkReadRequest) => void
@@ -394,6 +441,7 @@ export class MessageDeliveryReporter {
       if (!markRead) {
         markRead = throttle(
           (markReadOptions?: MarkReadRequest) => {
+            if (generation !== this.generation) return;
             void this.markRead(collection, markReadOptions).catch(() => undefined);
           },
           intervalMs,

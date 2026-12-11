@@ -792,6 +792,8 @@ export class StreamChat extends ChatApi {
     this.threads.resetState();
     this.globalUnreadCounts.partialNext({ totalUnreadCount: 0, unreadChannelsCount: 0 });
     this.messageMarks.clear();
+    // Queued delivery reports and mark-reads are the disconnected user's.
+    this.messageDeliveryReporter.reset();
     this.scheduledMessagePaginators.resetPaginatorStates();
     this.scheduledMessageStore.clear();
     // Channel mutes are per-user: stale ones would resolve `muted` filters against the previous
@@ -848,7 +850,9 @@ export class StreamChat extends ChatApi {
   };
 
   /**
-   * Creates a guest user.
+   * Creates a guest user. A client with no token sends the request as anonymous and returns to the
+   * un-authenticated state afterwards. A client with a token or token provider, or connected
+   * anonymously, keeps its auth.
    *
    * @param ...args - `[request, requestOptions]`. `request.user` is the guest user to create;
    *   `requestOptions` carries per-request options such as an abort `signal` and is never
@@ -856,7 +860,8 @@ export class StreamChat extends ChatApi {
    * @returns The created guest user and its access token.
    */
   override async createGuest(...args: Parameters<ChatApi['createGuest']>) {
-    if (this.tokenManager.token || this.tokenManager.tokenProvider) {
+    // Resetting the token manager afterwards would drop an anonymous connection's `anonymous` flag.
+    if (this.tokenManager.token || this.tokenManager.tokenProvider || this.anonymous) {
       return await super.createGuest(...args);
     }
 
