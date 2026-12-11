@@ -1317,7 +1317,9 @@ export class StreamChat extends ChatApi {
     if (
       (event.type === 'channel.deleted' ||
         event.type === 'notification.channel_deleted') &&
-      event.cid
+      event.cid &&
+      // a late event of a deletion the channel was created again after
+      !this.channelManager.isStaleDeletion(event.cid, event.channel?.deleted_at)
     ) {
       const { cid } = event;
       client.state.deleteAllChannelReference(cid);
