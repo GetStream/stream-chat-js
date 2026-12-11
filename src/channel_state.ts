@@ -82,6 +82,10 @@ export type MembersState = {
 };
 
 export type MembershipState = {
+  /**
+   * The current user's member record, empty when they are not a member. Its `notifications_muted`
+   * follows `muteStatus.muted`.
+   */
   membership: ChannelMemberResponse;
 };
 
@@ -108,7 +112,7 @@ export type ChannelMuteStatus = {
 };
 
 /**
- * Kept in sync with `client.mutedChannels` (`notification.channel_mutes_updated`, `health.check`).
+ * Kept in sync with `client.mutedChannels` (`notification.channel_mutes_updated`, `connection.ok`).
  * Muted users are client-global (`client.mutedUsersStore`), not part of channel state.
  */
 export type MuteStatusState = {

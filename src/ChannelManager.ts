@@ -686,7 +686,9 @@ export class ChannelManager extends WithSubscriptions {
 
   /**
    * Fans the client-owned `mutedChannels` out to every stored channel's `state.muteStatus` (a
-   * channel republishes only when its status changed, as this runs on every `health.check`).
+   * channel republishes only when its status changed). Runs whenever `mutedChannels` is replaced:
+   * on `notification.channel_mutes_updated` and on a `connection.ok` / `health.check` that carries
+   * `me`, which the periodic `health.check` does not.
    *
    * @internal
    */
