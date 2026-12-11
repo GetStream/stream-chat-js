@@ -37,6 +37,7 @@ import {
   sanitizeOutgoingAttachments,
 } from './utils';
 import { getCarriedActiveMemberCount } from './utils/activeMemberCount';
+import { getHiddenMessagesCutoff } from './utils/clearedHistory';
 import { asTimestampNS, nowNs } from './utils/time';
 import { abortError, waitUnlessAborted } from './utils/abort';
 import { normalizeUploadFile } from './upload-utils';
@@ -2342,6 +2343,7 @@ export class Channel extends ChannelApi {
           isLatestMessagesSet: isLatestMessageSet,
         });
         await storeQueriedChannelsScheduledMessages(db, [state]);
+        await db.deleteHiddenMessages({ channels: [state] });
       },
       { method: 'upsertChannels' },
     );
@@ -3109,6 +3111,11 @@ export class Channel extends ChannelApi {
         if (event.clear_history) {
           this.messagePaginator.clearStateAndCache();
           this.pinnedMessagesPaginator.clearStateAndCache();
+          // The event's channel carries no cutoff of its own. The server sets it just before it builds
+          // the event, so `created_at` stands in for it (see the offline DB's handler of this event).
+          this.advanceHiddenMessagesCutoff(
+            event.channel?.hide_messages_before ?? event.created_at,
+          );
         }
         break;
       }
@@ -3240,6 +3247,10 @@ export class Channel extends ChannelApi {
       (state.pinned_messages || []).map(formatMessage),
       this.pinnedMessagesPaginator.pageSize,
     );
+    // After both pages are placed, before the read state below reads the latest message: messages
+    // loaded before the user cleared the history (or restored from the offline DB) would otherwise
+    // merge with a page that no longer returns them.
+    this.dropMessagesBefore(getHiddenMessagesCutoff(state));
     if (state.pending_messages) {
       this.state.pending_messages = state.pending_messages;
     }
@@ -3302,6 +3313,35 @@ export class Channel extends ChannelApi {
         { changedUserIds: entries.map(([userId]) => userId) },
       );
     }
+  }
+
+  /**
+   * Drops every loaded message, pinned ones included, created at or before the user's cleared-history
+   * cutoff (`hide_messages_before`), the same boundary the server reads with. The interval that
+   * straddles it becomes the tail, so pagination does not ask for older messages the server would not
+   * return anyway. The cutoff is this user's only, so the channel's `last_message_at` (the queried
+   * one the channel list sorts by) stays as the server sent it.
+   */
+  private dropMessagesBefore(cutoff: TimestampNS | undefined) {
+    if (cutoff == null) return;
+    this.messagePaginator.truncate({
+      truncatedAt: cutoff,
+      inclusive: true,
+      keepsQueriedLatestMessageAt: true,
+    });
+    this.pinnedMessagesPaginator.truncate({ truncatedAt: cutoff, inclusive: true });
+    this.advanceHiddenMessagesCutoff(cutoff);
+  }
+
+  /**
+   * Publishes the user's cleared-history cutoff as `hiddenMessagesCutoff`, moving it forward only, as
+   * the server does. `client.threads` follows it to let go of the threads it hides.
+   */
+  private advanceHiddenMessagesCutoff(cutoff: TimestampNS | undefined) {
+    if (cutoff == null || !Number.isFinite(cutoff)) return;
+    const { hiddenMessagesCutoff } = this.state.getLatestValue();
+    if (hiddenMessagesCutoff != null && hiddenMessagesCutoff >= cutoff) return;
+    this.state.partialNext({ hiddenMessagesCutoff: cutoff });
   }
 
   _extendEventWithOwnReactions(
