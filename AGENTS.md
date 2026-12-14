@@ -33,9 +33,9 @@ Root configs:
 - .lintstagedrc.json
 - .nvmrc
 - .prettierignore
-- .prettierrc
 - .releaserc.json
 - eslint.config.mjs
+- prettier.config.mjs
 - tsconfig.json
 - vite.config.ts
 

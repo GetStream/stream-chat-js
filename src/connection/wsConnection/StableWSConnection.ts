@@ -292,7 +292,7 @@ export class StableWSConnection {
       logger.withExtraTags('_connect').debug('Waiting for the auth token.');
       await this.client.tokenManager.tokenReady();
       isTokenReady = true;
-    } catch (e) {
+    } catch {
       // token provider has failed before, so try again
     }
 
@@ -328,6 +328,7 @@ export class StableWSConnection {
         // `onmessage` already published the ID; publishing it again could revive an invalidated one.
         return response;
       }
+      return undefined;
     } catch (error: any) {
       this.isConnecting = false;
       logger
@@ -722,7 +723,7 @@ export class StableWSConnection {
 
     try {
       this?.ws?.close();
-    } catch (e) {
+    } catch {
       // we don't care
     }
   }
@@ -752,7 +753,7 @@ export class StableWSConnection {
       const data = [{ type: 'health.check', client_id: this.client.clientId }];
       try {
         this.ws?.send(JSON.stringify(data));
-      } catch (e) {
+      } catch {
         // error will already be detected elsewhere
       }
     }, this.pingInterval);

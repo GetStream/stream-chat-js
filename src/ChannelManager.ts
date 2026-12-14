@@ -123,6 +123,7 @@ export const ignoreEventsForUnknownChannels: EventHandlerPipelineHandler<
 > = ({ event, ctx: { channelManager } }) => {
   const channel = getCachedChannelFromEvent(event, channelManager);
   if (!channel) return { action: 'stop' };
+  return undefined;
 };
 
 /**

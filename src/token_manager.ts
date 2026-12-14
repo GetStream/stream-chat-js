@@ -99,7 +99,6 @@ export class TokenManager {
 
   // Fetches the token from the provider and stores it. A static token resolves as is.
   loadToken = () => {
-    // eslint-disable-next-line no-async-promise-executor
     this.loadTokenPromise = new Promise(async (resolve, reject) => {
       if (this.type === 'static') {
         return resolve(this.token as string);

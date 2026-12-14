@@ -141,6 +141,7 @@ export class MessageDeliveryReporter {
   private static hasPermissionToReportDeliveryFor(collection: Channel | Thread) {
     if (isChannel(collection)) return collection.config.deliveryEvents.enabled;
     if (isThread(collection)) return collection.channel.config.deliveryEvents.enabled;
+    return undefined;
   }
 
   private increaseBackOff() {
@@ -182,6 +183,7 @@ export class MessageDeliveryReporter {
   ): ChannelThreadCompositeId | undefined {
     if (isChannel(collection)) return collection.cid;
     if (isThread(collection)) return `${collection.channel.cid}:${collection.id}`;
+    return undefined;
   }
 
   /** The latest message that is neither read nor reported as delivered (`id: null` when none). */
