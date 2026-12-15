@@ -6,8 +6,7 @@ import type {
   SearchSourceState,
   SearchSourceType,
 } from './types';
-import type { APIError } from '../errors';
-import { isAPIError, isErrorRetryable } from '../errors';
+import { isRetryableSearchError } from './searchStatus';
 
 /**
  * Passed to a search source's `query()`. A source that issues requests forwards it as the request
@@ -27,6 +26,13 @@ export type DebounceOptions = {
 };
 
 interface ISearchSource<T = any> {
+  /**
+   * Whether the source searches this text. Sending a query and the `idle` status both use it.
+   * Without it, a source searches any non-empty text, or the empty one too with
+   * `allowEmptySearchString`.
+   */
+  acceptsQuery?(text: string): boolean;
+
   activate(): void;
 
   canExecuteQuery(newSearchString?: string): boolean;
@@ -36,6 +42,13 @@ interface ISearchSource<T = any> {
   /** Releases what the source holds outside itself. */
   dispose?(): void;
 
+  /**
+   * Whether a new query can fix this error: a UI offers "Try again" for it, and loading more stops
+   * after an error that isn't. Without it, the base rule applies (see
+   * {@link BaseSearchSource.isRetryableError}).
+   */
+  isRetryableError?(error: Error): boolean;
+
   readonly hasNext: boolean;
   readonly hasResults: boolean;
   readonly initialState: SearchSourceState<T>;
@@ -43,6 +56,8 @@ interface ISearchSource<T = any> {
   readonly isLoading: boolean;
   readonly items: T[] | undefined;
   readonly lastQueryError: Error | undefined;
+  /** The longest query the source searches, in code points after trimming. Unset: no limit. */
+  readonly maxQueryLength?: number;
   readonly next: string | undefined | null;
   readonly offset: number | undefined;
 
@@ -71,7 +86,7 @@ export interface SearchSourceSync<T = any> extends ISearchSource<T> {
 
 // Debounce defaults are resolved by resolveDebounceOptions, not here.
 const DEFAULT_SEARCH_SOURCE_OPTIONS: Required<
-  Omit<SearchSourceOptions, keyof DebounceOptions>
+  Omit<SearchSourceOptions, keyof DebounceOptions | 'maxQueryLength'>
 > = {
   pageSize: 10,
   allowEmptySearchString: false,
@@ -96,6 +111,8 @@ abstract class BaseSearchSourceBase<
 > implements ISearchSource<T> {
   state: StateStore<SearchSourceState<T>>;
   pageSize: number;
+  /** The longest query the source searches, in code points after trimming. Unset: no limit. */
+  maxQueryLength?: number;
   protected allowEmptySearchString: boolean;
   protected resetOnNewSearchQuery: boolean;
   // assigned by setDebounceOptions, which the constructor always calls
@@ -106,11 +123,12 @@ abstract class BaseSearchSourceBase<
   abstract readonly type: SearchSourceType;
 
   protected constructor(options?: SearchSourceOptions) {
-    const { pageSize, allowEmptySearchString, resetOnNewSearchQuery } = {
+    const { pageSize, allowEmptySearchString, maxQueryLength, resetOnNewSearchQuery } = {
       ...DEFAULT_SEARCH_SOURCE_OPTIONS,
       ...options,
     };
     this.pageSize = pageSize;
+    this.maxQueryLength = maxQueryLength;
     this.allowEmptySearchString = allowEmptySearchString;
     this.resetOnNewSearchQuery = resetOnNewSearchQuery;
     this.state = new StateStore<SearchSourceState<T>>(this.initialState);
@@ -125,8 +143,14 @@ abstract class BaseSearchSourceBase<
     this.shortQueryDebounceMs = resolved.shortQueryDebounceMs;
     this.longQueryDebounceMs = resolved.longQueryDebounceMs;
     this.shortQueryMaxLength = resolved.shortQueryMaxLength;
-    this.searchDebounced = debounce(this.executeQuery.bind(this), (searchString) =>
-      this.getDebounceMs(searchString),
+    this.searchDebounced = debounce(
+      (searchString?: string) => {
+        const result = this.executeQuery(searchString);
+        // The base `executeQuery()` has cleared it already; an override that doesn't call it hasn't.
+        this.clearQueryScheduled();
+        return result;
+      },
+      (searchString) => this.getDebounceMs(searchString),
     );
   };
 
@@ -149,7 +173,61 @@ abstract class BaseSearchSourceBase<
     return hasNewSearchQuery || (!this.isLoading && this.hasNext);
   }
 
-  search = (searchQuery?: string) => this.searchDebounced(searchQuery);
+  /**
+   * Schedules a query for `searchQuery` after the typing pause, or without it, loads the next page
+   * of the current query. Loading more does nothing during the pause, so it can neither send the
+   * old text nor replace the new one.
+   */
+  search = (searchQuery?: string) => {
+    if (typeof searchQuery === 'undefined') {
+      if (this.isQueryScheduled) return undefined;
+    } else if (!this.isQueryScheduled) {
+      this.state.partialNext({ isQueryScheduled: true });
+    }
+    return this.searchDebounced(searchQuery);
+  };
+
+  /**
+   * Whether the source searches this text: a non-empty text, or the empty one too with
+   * `allowEmptySearchString`. With `maxQueryLength` set, the text is trimmed first and may be at
+   * most `maxQueryLength` code points long.
+   *
+   * @param text - The text to check.
+   */
+  acceptsQuery(text: string) {
+    if (typeof this.maxQueryLength === 'undefined') {
+      return !!text || this.allowEmptySearchString;
+    }
+    const trimmed = text.trim();
+    if (!trimmed && !this.allowEmptySearchString) return false;
+    return Array.from(trimmed).length <= this.maxQueryLength;
+  }
+
+  /**
+   * Whether a new query can fix this error. For an API error, when its code is retryable or the
+   * request got no answer (offline, a network failure); for any other error, always. After an error
+   * that isn't retryable, loading more stops.
+   *
+   * @param error - The error a query failed with.
+   */
+  isRetryableError(error: Error) {
+    return isRetryableSearchError(error);
+  }
+
+  /** Clears `isQueryScheduled`: a query runs now, or the scheduled one is dropped. */
+  protected clearQueryScheduled() {
+    if (this.isQueryScheduled) this.state.partialNext({ isQueryScheduled: false });
+  }
+
+  /** Drops the scheduled query, if any, and clears `isQueryScheduled`. */
+  protected cancelScheduledRun() {
+    this.searchDebounced.cancel();
+    this.clearQueryScheduled();
+  }
+
+  protected get isQueryScheduled() {
+    return !!this.state.getLatestValue().isQueryScheduled;
+  }
 
   get lastQueryError() {
     return this.state.getLatestValue().lastQueryError;
@@ -216,7 +294,7 @@ abstract class BaseSearchSourceBase<
     return !!(
       this.isActive &&
       this.canDispatchQuery(hasNewSearchQuery) &&
-      (this.allowEmptySearchString || searchString)
+      this.acceptsQuery(searchString)
     );
   };
 
@@ -253,13 +331,36 @@ abstract class BaseSearchSourceBase<
     const hasNewSearchQuery = typeof newSearchString !== 'undefined';
     const searchString = newSearchString ?? this.searchQuery;
 
+    // A query runs now, so `isQueryScheduled` is cleared in the same update.
     if (hasNewSearchQuery) {
-      this.state.next(this.getStateBeforeFirstQuery(newSearchString ?? ''));
+      const { isQueryScheduled: _isQueryScheduled, ...stateBeforeFirstQuery } =
+        this.getStateBeforeFirstQuery(newSearchString ?? '');
+      this.state.next(stateBeforeFirstQuery);
     } else {
-      this.state.partialNext({ isLoading: true });
+      this.state.partialNext(
+        this.isQueryScheduled
+          ? { isLoading: true, isQueryScheduled: false }
+          : { isLoading: true },
+      );
     }
 
     return { searchString, hasNewSearchQuery };
+  }
+
+  /**
+   * Copies the page's warning into `lastQueryWarning`. A source that never returns one keeps the
+   * field unset.
+   */
+  protected updateWarningStateFromQuery(
+    result: QueryReturnValue<T>,
+    stateUpdate: Partial<SearchSourceState<T>>,
+  ) {
+    if (
+      typeof result.warning !== 'undefined' ||
+      typeof this.state.getLatestValue().lastQueryWarning !== 'undefined'
+    ) {
+      stateUpdate.lastQueryWarning = result.warning;
+    }
   }
 
   protected updatePaginationStateFromQuery(result: QueryReturnValue<T>) {
@@ -317,7 +418,10 @@ export abstract class BaseSearchSource<T>
 
   async executeQuery(newSearchString?: string) {
     // Checked first, so the abort below always has a successor that clears `isLoading`.
-    if (!this.canExecuteQuery(newSearchString)) return;
+    if (!this.canExecuteQuery(newSearchString)) {
+      this.clearQueryScheduled();
+      return;
+    }
 
     this.abortInFlightQuery();
     const { signal } = (this.queryAbortController = new AbortController());
@@ -332,10 +436,11 @@ export abstract class BaseSearchSource<T>
 
       const { items } = results;
       stateUpdate = this.updatePaginationStateFromQuery(results);
+      this.updateWarningStateFromQuery(results, stateUpdate);
       stateUpdate.items = await this.filterQueryResults(items);
     } catch (e) {
       stateUpdate.lastQueryError = e as Error;
-      if (isAPIError(e as Error) && !isErrorRetryable(e as APIError)) {
+      if (!this.isRetryableError(e as Error)) {
         stateUpdate.hasNext = false;
       }
     } finally {
@@ -347,7 +452,7 @@ export abstract class BaseSearchSource<T>
   }
 
   cancelScheduledQuery() {
-    this.searchDebounced.cancel();
+    this.cancelScheduledRun();
     // No successor will clear `isLoading`, and the aborted query's `finally` skips the write.
     if (this.abortInFlightQuery() && this.isLoading) {
       this.state.partialNext({ isLoading: false });
@@ -365,7 +470,10 @@ export abstract class BaseSearchSourceSync<T>
   protected abstract filterQueryResults(items: T[]): T[];
 
   executeQuery(newSearchString?: string) {
-    if (!this.canExecuteQuery(newSearchString)) return;
+    if (!this.canExecuteQuery(newSearchString)) {
+      this.clearQueryScheduled();
+      return;
+    }
 
     const { hasNewSearchQuery, searchString } =
       this.prepareStateForQuery(newSearchString);
@@ -377,10 +485,11 @@ export abstract class BaseSearchSourceSync<T>
 
       const { items } = results;
       stateUpdate = this.updatePaginationStateFromQuery(results);
+      this.updateWarningStateFromQuery(results, stateUpdate);
       stateUpdate.items = this.filterQueryResults(items);
     } catch (e) {
       stateUpdate.lastQueryError = e as Error;
-      if (isAPIError(e as Error) && !isErrorRetryable(e as APIError)) {
+      if (!this.isRetryableError(e as Error)) {
         stateUpdate.hasNext = false;
       }
     } finally {
@@ -389,6 +498,6 @@ export abstract class BaseSearchSourceSync<T>
   }
 
   cancelScheduledQuery() {
-    this.searchDebounced.cancel();
+    this.cancelScheduledRun();
   }
 }
