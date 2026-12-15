@@ -2826,6 +2826,13 @@ export class Channel extends ChannelApi {
         this.messagePaginator.forgetInUnreadSnapshot(removed);
         this.pinnedMessagesPaginator.rewind(hiddenRanges);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
+        // only sent to non-watchers
+        if (
+          event.type === 'notification.channel_rewound' &&
+          event.unread_messages != null
+        ) {
+          this._setOwnUnreadCount(event.unread_messages);
+        }
 
         if (this.isQueryingChannel) {
           // a response in flight may predate the rewind and place hidden messages again

@@ -2810,6 +2810,22 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.state.read[user.id].unread_messages).to.equal(1);
 		});
 
+		it("takes the channel's unread count from the event when it carries one", () => {
+			// lowering by the loaded hidden messages alone would leave 1
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+			channel.state.read = {
+				[user.id]: {
+					user: { id: user.id },
+					last_read: convertDateToTimestamp(at(1)),
+					unread_messages: 3,
+				},
+			};
+
+			channel._handleChannelEvent(notificationEvent({ unread_messages: 0 }));
+
+			expect(channel.state.read[user.id].unread_messages).to.equal(0);
+		});
+
 		it('leaves the own unread count alone when the event carries no rewind', () => {
 			seedOwnUnreadCount(channel, 4);
 

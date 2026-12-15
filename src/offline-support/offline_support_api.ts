@@ -893,7 +893,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
   /**
    * Deletes the messages in the event's hidden ranges, stores the channel's new data and, for a
-   * loaded channel, the own read with the unread count the channel lowered.
+   * loaded channel, the own read with the unread count the channel set.
    *
    * @param payload.event - The WS event we are trying to process.
    * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
@@ -925,7 +925,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     ];
 
     // As in `handleChannelTruncatedEvent`, only for a loaded channel that tracks reads; unlike it,
-    // only with an own read, since the rewind stores the count the channel lowered.
+    // only with an own read, since the rewind stores the count the channel set.
     const ownUser = this.client.user;
     const activeChannel = this.client.channelManager.get(cid);
     const tracksReadLocally = channelTracksReadLocally(activeChannel);

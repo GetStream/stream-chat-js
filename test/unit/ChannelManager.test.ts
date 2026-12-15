@@ -2393,6 +2393,57 @@ describe('ChannelManager', () => {
       });
     });
 
+    it('drops a channel the rewind event counts as read, though few hidden messages were loaded', async () => {
+      const channel = makeChannel('messaging:304');
+      const at = (minute: number) => new Date(Date.UTC(2020, 0, 1, 0, minute));
+      channel.messagePaginator.ingestPage({
+        page: [
+          generateMsg({ id: 'target', cid: channel.cid, date: at(1) }),
+          generateMsg({ id: 'hidden', cid: channel.cid, date: at(2) }),
+        ].map((m) => formatMessage(m)),
+        isHead: true,
+        isTail: true,
+        setActive: true,
+      });
+      // the server counts 2 more hidden unread messages that were never loaded
+      channel.state.read = {
+        [client.userId as string]: {
+          last_read: convertDateToTimestamp(at(1)),
+          unread_messages: 3,
+          user: { id: client.userId as string },
+        },
+      };
+      const { paginator } = loadedUnreadList(channel);
+
+      client.dispatchEvent({
+        channel_id: channel.id,
+        channel_type: channel.type,
+        channel: { last_message_at: convertDateToTimestamp(at(1)) },
+        cid: channel.cid,
+        created_at: convertDateToTimestamp(new Date()),
+        hidden_ranges: [
+          {
+            from: convertDateToTimestamp(at(1)),
+            from_inclusive: false,
+            to: convertDateToTimestamp(at(3)),
+          },
+        ],
+        rewind: {
+          created_at: convertDateToTimestamp(at(3)),
+          hidden_count_at_rewind: 3,
+          id: 'rewind-id',
+          inclusive: false,
+          message_id: 'target',
+        },
+        type: 'notification.channel_rewound',
+        unread_messages: 0,
+      } as any);
+
+      await vi.waitFor(() => {
+        expect(paginator.items).toHaveLength(0);
+      });
+    });
+
     it('ignores a read receipt from another member', async () => {
       const channel = makeChannel('messaging:302');
       seedUnread(channel);
