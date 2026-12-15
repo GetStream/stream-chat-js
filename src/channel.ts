@@ -1,4 +1,5 @@
 import { ChannelState, ChannelWatchStatus } from './channel_state';
+import type { ChannelStateData } from './channel_state';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
 import { CooldownTimer } from './CooldownTimer';
 import { queueOrRun } from './offline-support/queueableOperations';
@@ -21,6 +22,7 @@ import type { ScheduledMessageRequestHandlers } from './scheduledMessages/types'
 import { getScheduledMessageLimitsFromServerConfig } from './scheduledMessages/limits';
 import { getScheduledMessageFromEvent } from './scheduledMessages/eventHandlers';
 import { ScheduledMessagesView } from './scheduledMessages/ScheduledMessagesView';
+import { CORE_NOTIFICATION_TYPE } from './notifications';
 import { storeQueriedChannelsScheduledMessages } from './scheduledMessages/persistence';
 import {
   channelCanScheduleMessages,
@@ -35,6 +37,7 @@ import {
   sanitizeOutgoingAttachments,
 } from './utils';
 import { getCarriedActiveMemberCount } from './utils/activeMemberCount';
+import { getHiddenMessagesCutoff } from './utils/clearedHistory';
 import { asTimestampNS, nowNs } from './utils/time';
 import { abortError, waitUnlessAborted } from './utils/abort';
 import { normalizeUploadFile } from './upload-utils';
@@ -86,7 +89,7 @@ import type {
   UpdateLiveLocationRequest,
   UserResponse,
 } from './types';
-import { AIStates } from './types';
+import { AIStates, StreamAPIError } from './types';
 import type { StateStore } from '@stream-io/state-store';
 import type { Unsubscribe } from '@stream-io/state-store';
 import type {
@@ -104,6 +107,17 @@ import { ChannelApi } from './gen/chat/ChannelApi';
 const logger = chatLoggerSystem.getLogger('channel');
 
 const WATCH_WAIT_ABORTED = 'The wait for the channel watch was aborted.';
+
+type DistinctChannelMembers = NonNullable<ChannelInput['members']>;
+
+/**
+ * The server's refusal of a get-or-create by ID for a missing channel whose ID has a `!` (code 4,
+ * the generic input error, so the message is what tells it apart).
+ */
+const isReservedChannelIdError = (error: unknown) =>
+  error instanceof StreamAPIError &&
+  error.code === 4 &&
+  error.message.includes("'!' in the ID");
 
 /** A watch query {@link Channel.watch} sent; cancelled once none of its callers waits. */
 type WatchQueryInFlight = {
@@ -223,6 +237,13 @@ export const DEFAULT_CHANNEL_CONFIG: ChannelConfig = deepFreezeConfig({
 export class Channel extends ChannelApi {
   _client: StreamChat;
   _data: ChannelInput;
+  /**
+   * The members this distinct channel was last asked for by ({@link StreamChat.channel} without an
+   * ID). If the server deleted it unnoticed, an app's own query creates it again by them.
+   *
+   * @internal
+   */
+  _distinctMembers?: DistinctChannelMembers;
   cid: string;
   listeners: Map<EventType, Set<EventHandler>>;
   state: ChannelState;
@@ -300,6 +321,7 @@ export class Channel extends ChannelApi {
 
     this._client = client;
     this._data = { ...data };
+    if (!id && data.members?.length) this._distinctMembers = data.members;
     // Without an ID the cid is a temporary one: the key the channel is stored under
     // (`ensure({ members })`).
     this.cid =
@@ -641,6 +663,42 @@ export class Channel extends ChannelApi {
     }
 
     return await this.sendMessageMark({ id: messageId }, { type: 'played' });
+  }
+
+  /**
+   * Asks the server to transcribe a message's voice recordings, for a channel whose automatic
+   * transcription is off or a recording sent before it was turned on. The transcript arrives later
+   * in each recording's `voice_transcript`, with `message.updated`.
+   *
+   * Sends nothing without the `transcribe-voice-message` capability. Not queued while offline: a
+   * failed request adds a `CORE_NOTIFICATION_TYPE.messageTranscribeFailed` error notification.
+   *
+   * @param args - `({ id })`: the message ID.
+   * @returns The server response, or `null` when no request went out or it failed.
+   */
+  async transcribeMessage(...args: Parameters<ChatApi['transcribeMessage']>) {
+    const [{ id: messageId }] = args;
+    const ownCapabilities = this.data?.own_capabilities;
+    if (
+      Array.isArray(ownCapabilities) &&
+      !ownCapabilities.includes('transcribe-voice-message')
+    ) {
+      return null;
+    }
+
+    try {
+      return await this.getClient().transcribeMessage(...args);
+    } catch (error) {
+      this.getClient().notifications.addError({
+        message: 'Transcription failed',
+        origin: { emitter: 'Channel', context: { channel: this, messageId } },
+        options: {
+          originalError: error instanceof Error ? error : undefined,
+          type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed,
+        },
+      });
+      return null;
+    }
   }
 
   async deleteReaction(...args: Parameters<ChatApi['deleteReaction']>) {
@@ -1109,20 +1167,60 @@ export class Channel extends ChannelApi {
   /**
    * Recomputes `state.muteStatus` from `client.mutedChannels`, publishing only on change (the client
    * calls this on every `mutedChannels` update). Unlike `muteStatus()`, it needs no channel ID.
+   *
+   * Also mirrors `muted` into the current user's `notifications_muted` (on `membership` and their
+   * `members` entry): the API derives that field from the same channel mutes and sends no member
+   * event when they change, so it would otherwise stay as the last query left it.
+   *
+   * A timed mute's `muted` compares its `expires` with the device clock, so near the expiry it can
+   * differ from what the server computed. `fromServer` marks a sync right after a query response or
+   * member event wrote the member: a timed mute then keeps the `notifications_muted` the server sent.
+   *
+   * @param options.fromServer - The member was just written from a server payload (optional).
    */
-  _syncMuteStatus() {
+  _syncMuteStatus({ fromServer = false }: { fromServer?: boolean } = {}) {
     if (this.pendingDisposal) return;
 
     const next = this.getClient()._muteStatus(this.cid);
-    const previous = this.state.getLatestValue().muteStatus;
-    const unchanged =
+    const { muteStatus: previous, membership, members } = this.state.getLatestValue();
+    const patch: Partial<ChannelStateData> = {};
+
+    const muteStatusUnchanged =
       previous.muted === next.muted &&
       (previous.createdAt ?? null) === (next.createdAt ?? null) &&
       (previous.expiresAt ?? null) === (next.expiresAt ?? null);
+    if (!muteStatusUnchanged) patch.muteStatus = next;
 
-    if (unchanged) return;
+    // The server decided a timed mute with its own clock, which the device's may not match.
+    const keepServerValue = fromServer && next.expiresAt != null;
+    const needsSync = (member: ChannelMemberResponse) =>
+      !(keepServerValue && typeof member.notifications_muted === 'boolean') &&
+      member.notifications_muted !== next.muted;
 
-    this.state.partialNext({ muteStatus: next });
+    // An empty `membership` means the user is not a member, and only members carry the field.
+    const isMember = Boolean(membership?.user_id || membership?.user);
+    const syncedMembership =
+      isMember && needsSync(membership)
+        ? { ...membership, notifications_muted: next.muted }
+        : membership;
+    if (syncedMembership !== membership) patch.membership = syncedMembership;
+
+    const userId = this.getClient().userId;
+    const ownMember = userId ? members[userId] : undefined;
+    if (userId && ownMember && needsSync(ownMember)) {
+      patch.members = {
+        ...members,
+        // A member event sets both to one object: keep them one.
+        [userId]:
+          ownMember === membership
+            ? syncedMembership
+            : { ...ownMember, notifications_muted: next.muted },
+      };
+    }
+
+    if (Object.keys(patch).length === 0) return;
+
+    this.state.partialNext(patch);
   }
 
   async sendAction(
@@ -1644,10 +1742,11 @@ export class Channel extends ChannelApi {
     requestOptions: Omit<StreamRequestOptions, 'signal'>,
   ): WatchQueryInFlight {
     const abortController = new AbortController();
-    const promise = this.runWatchQuery(options, {
-      ...requestOptions,
-      signal: abortController.signal,
-    });
+    const promise = this.runWatchQuery(
+      options,
+      { ...requestOptions, signal: abortController.signal },
+      { recreateDistinct: true },
+    );
     const watchQuery = { abortController, options, promise, waitingCount: 0 };
     this._watchQueriesInFlight.push(watchQuery);
     const forget = () => this.forgetWatchQuery(watchQuery);
@@ -1681,11 +1780,13 @@ export class Channel extends ChannelApi {
   /**
    * Sends a watch query, watched or not, and places the page it fetched (a page at a cursor or
    * around a message is only stored; `messagePaginator.jumpToMessage()` shows it).
-   * `requestOptions.signal` also ends the wait for a live socket.
+   * `requestOptions.signal` also ends the wait for a live socket. `recreateDistinct`: see
+   * {@link runChannelQuery}.
    */
   private async runWatchQuery(
     options?: ChannelGetOrCreateRequest,
     requestOptions?: StreamRequestOptions,
+    { recreateDistinct = false }: { recreateDistinct?: boolean } = {},
   ): Promise<void> {
     const defaultOptions = {
       state: true,
@@ -1699,6 +1800,7 @@ export class Channel extends ChannelApi {
     // connection ID, so `watch: true` binds to a current one and `watchStatus = Watching` is truthful.
     const state = await this.runChannelQuery(combined, requestOptions, {
       placeMessages: true,
+      recreateDistinct,
     });
     this.data = state.channel;
 
@@ -1906,6 +2008,7 @@ export class Channel extends ChannelApi {
     // It asks for no channel state (`state: false`), so it brings no page of messages to place.
     return await this.runChannelQuery(defaultOptions, undefined, {
       placeMessages: false,
+      recreateDistinct: true,
     });
   };
 
@@ -1970,7 +2073,10 @@ export class Channel extends ChannelApi {
     options: ChannelGetOrCreateRequest = {},
     requestOptions?: StreamRequestOptions,
   ) {
-    return await this.runChannelQuery(options, requestOptions, { placeMessages: false });
+    return await this.runChannelQuery(options, requestOptions, {
+      placeMessages: false,
+      recreateDistinct: true,
+    });
   }
 
   /**
@@ -1984,56 +2090,112 @@ export class Channel extends ChannelApi {
    * message is reported as delivered. A first page then takes the unread snapshot, from the read
    * state the rest brought. The message paginator's own queries keep the same order: they place
    * their page, then apply the rest with {@link applyChannelStateFromResponse}.
+   *
+   * With `recreateDistinct` (an app's own `watch()`, `query()` or `create()`, not a reconnect's
+   * reload), a distinct channel deleted without this instance hearing of it is created again by
+   * members ({@link canRecreateDistinct}).
    */
   private async runChannelQuery(
     options: ChannelGetOrCreateRequest,
     requestOptions: StreamRequestOptions | undefined,
-    { placeMessages }: { placeMessages: boolean },
+    {
+      placeMessages,
+      recreateDistinct = false,
+    }: { placeMessages: boolean; recreateDistinct?: boolean },
   ) {
     return await this.runTrackedQuery(async () => {
-      const externalQuery = placeMessages
-        ? this.messagePaginator.prepareExternalQuery(options.messages)
-        : undefined;
-      // free when the app has no scheduled messages: the server omits the field
-      const includeScheduledMessages =
-        this.config.scheduledMessages.enabled &&
-        options.include_scheduled_messages !== false;
-      // tells messages arriving during the request apart, so the response does not drop them
-      const scheduledMessageIdsAtRequest = this.scheduledMessagesPaginator.getItemIds();
-      const state = await this.requestChannelState(
-        {
-          ...(includeScheduledMessages && { include_scheduled_messages: true }),
-          ...(externalQuery
-            ? { ...options, messages: externalQuery.messagePaginationParams }
-            : options),
-        },
-        requestOptions,
-        { placesNewestPage: externalQuery?.isNewestPage ?? false },
-      );
-      let placedFirstPage = false;
       try {
-        if (externalQuery && Array.isArray(state.messages)) {
-          placedFirstPage = externalQuery.placePage(state.messages.map(formatMessage));
-        }
-      } finally {
-        // The rest of a response that arrived is applied even when placing its page failed: a
-        // watch the server registered is recorded, and the read state is taken in.
-        // Only the newest page is the latest message set, for the offline database to store.
-        this.applyChannelStateFromResponse(state, {
-          isLatestMessageSet: externalQuery?.isNewestPage ?? false,
-          watch: options.watch,
+        return await this.runChannelQueryOnce(options, requestOptions, { placeMessages });
+      } catch (error) {
+        const members = this._distinctMembers;
+        if (!recreateDistinct || !members || !this.canRecreateDistinct(error))
+          throw error;
+        this.dropDeletedChannelData();
+        // the deleted channel's message cursors mean nothing to the new one
+        const retryOptions = options.messages
+          ? { ...options, messages: { limit: options.messages.limit } }
+          : options;
+        return await this.runChannelQueryOnce(retryOptions, requestOptions, {
+          byMembers: members,
+          placeMessages,
         });
       }
-      if (placedFirstPage) this.messagePaginator.seedUnreadSnapshot();
-      if (includeScheduledMessages) {
-        // a channel created from members may have been superseded by the stored instance
-        (this.supersededBy ?? this).applyScheduledMessagesFromResponse(
-          state.scheduled_messages,
-          scheduledMessageIdsAtRequest,
-        );
-      }
-      return state;
     });
+  }
+
+  /**
+   * Whether `error` says this distinct channel (`!members-` ID), asked for by members
+   * ({@link _distinctMembers}), is gone: the server refuses to create a channel with a `!` in a
+   * given ID, and creates a distinct one again only when asked by members (GetStream/stream-chat-js#1098).
+   */
+  private canRecreateDistinct(error: unknown) {
+    return (
+      !!this.id?.startsWith('!members-') &&
+      !!this._distinctMembers?.length &&
+      isReservedChannelIdError(error)
+    );
+  }
+
+  /** Drops what this instance and the offline DB hold of the channel the server deleted. */
+  private dropDeletedChannelData() {
+    const { cid } = this;
+    this.messagePaginator.clearStateAndCache();
+    this.pinnedMessagesPaginator.clearStateAndCache();
+    this.getClient().offlineDb?.executeQuerySafely((db) => db.deleteChannel({ cid }), {
+      method: 'deleteChannel',
+    });
+  }
+
+  private async runChannelQueryOnce(
+    options: ChannelGetOrCreateRequest,
+    requestOptions: StreamRequestOptions | undefined,
+    {
+      byMembers,
+      placeMessages,
+    }: { byMembers?: DistinctChannelMembers; placeMessages: boolean },
+  ) {
+    const externalQuery = placeMessages
+      ? this.messagePaginator.prepareExternalQuery(options.messages)
+      : undefined;
+    // free when the app has no scheduled messages: the server omits the field
+    const includeScheduledMessages =
+      this.config.scheduledMessages.enabled &&
+      options.include_scheduled_messages !== false;
+    // tells messages arriving during the request apart, so the response does not drop them
+    const scheduledMessageIdsAtRequest = this.scheduledMessagesPaginator.getItemIds();
+    const state = await this.requestChannelState(
+      {
+        ...(includeScheduledMessages && { include_scheduled_messages: true }),
+        ...(externalQuery
+          ? { ...options, messages: externalQuery.messagePaginationParams }
+          : options),
+      },
+      requestOptions,
+      { byMembers, placesNewestPage: externalQuery?.isNewestPage ?? false },
+    );
+    let placedFirstPage = false;
+    try {
+      if (externalQuery && Array.isArray(state.messages)) {
+        placedFirstPage = externalQuery.placePage(state.messages.map(formatMessage));
+      }
+    } finally {
+      // The rest of a response that arrived is applied even when placing its page failed: a
+      // watch the server registered is recorded, and the read state is taken in.
+      // Only the newest page is the latest message set, for the offline database to store.
+      this.applyChannelStateFromResponse(state, {
+        isLatestMessageSet: externalQuery?.isNewestPage ?? false,
+        watch: options.watch,
+      });
+    }
+    if (placedFirstPage) this.messagePaginator.seedUnreadSnapshot();
+    if (includeScheduledMessages) {
+      // a channel created from members may have been superseded by the stored instance
+      (this.supersededBy ?? this).applyScheduledMessagesFromResponse(
+        state.scheduled_messages,
+        scheduledMessageIdsAtRequest,
+      );
+    }
+    return state;
   }
 
   /**
@@ -2112,7 +2274,10 @@ export class Channel extends ChannelApi {
   async requestChannelState(
     options: ChannelGetOrCreateRequest,
     requestOptions: StreamRequestOptions | undefined,
-    { placesNewestPage = false }: { placesNewestPage?: boolean } = {},
+    {
+      byMembers,
+      placesNewestPage = false,
+    }: { byMembers?: DistinctChannelMembers; placesNewestPage?: boolean } = {},
   ): Promise<StreamResponse<ChannelStateResponse>> {
     if (this.pendingDisposal) throw this.disposedError();
     const queryPayload: ChannelGetOrCreateRequest = {
@@ -2121,18 +2286,22 @@ export class Channel extends ChannelApi {
       ...options,
     };
 
-    const state = this.id
-      ? await this.getOrCreate(queryPayload, requestOptions)
-      : await this.getClient().getOrCreateDistinctChannel(
-          { type: this.type },
-          queryPayload,
-          requestOptions,
-        );
+    const state =
+      this.id && !byMembers
+        ? await this.getOrCreate(queryPayload, requestOptions)
+        : await this.getClient().getOrCreateDistinctChannel(
+            { type: this.type },
+            byMembers
+              ? { ...queryPayload, data: { ...queryPayload.data, members: byMembers } }
+              : queryPayload,
+            requestOptions,
+          );
 
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
     const channel = state.channel!;
 
-    if (!this.id) {
+    // a channel created from members, or one asked for by members again whose members changed
+    if (this.id !== channel.id) {
       this.id = channel.id;
       this.storeUnderServerCid(state, { watch: queryPayload.watch });
     }
@@ -2217,6 +2386,7 @@ export class Channel extends ChannelApi {
           isLatestMessagesSet: isLatestMessageSet,
         });
         await storeQueriedChannelsScheduledMessages(db, [state]);
+        await db.deleteHiddenMessages({ channels: [state] });
       },
       { method: 'upsertChannels' },
     );
@@ -2297,6 +2467,27 @@ export class Channel extends ChannelApi {
         type: 'create-draft',
       },
     });
+  }
+
+  /**
+   * Deletes the channel. Once the server confirms, this instance is disconnected
+   * ({@link pendingDisposal}, so it can't be queried again) and dropped from the channel store,
+   * every list and the offline DB, as `channel.deleted` would do. So a channel asked for by the same
+   * members or ID afterwards is a fresh instance from {@link StreamChat.channel}, even when that event
+   * never arrives or arrives late (see `ChannelManager.isStaleDeletion`).
+   */
+  override async delete(...args: Parameters<ChannelApi['delete']>) {
+    const response = await super.delete(...args);
+    const client = this.getClient();
+    const { cid } = this;
+    client.state.deleteAllChannelReference(cid);
+    this.disconnect();
+    // also the stored instance when it is another one (this one was superseded): the cid is gone
+    if (client.channelManager.get(cid)) client.channelManager.removeChannel(cid);
+    client.offlineDb?.executeQuerySafely((db) => db.deleteChannel({ cid }), {
+      method: 'deleteChannel',
+    });
+    return response;
   }
 
   async _deleteDraft(...args: Parameters<ChannelApi['deleteDraft']>) {
@@ -2896,6 +3087,8 @@ export class Channel extends ChannelApi {
           memberCopy.user.id === currentUserId
         ) {
           channelState.membership = memberCopy;
+          // The payload's `notifications_muted` can predate a mute change, or be missing.
+          this._syncMuteStatus({ fromServer: true });
         }
         break;
       }
@@ -3007,6 +3200,11 @@ export class Channel extends ChannelApi {
         if (event.clear_history) {
           this.messagePaginator.clearStateAndCache();
           this.pinnedMessagesPaginator.clearStateAndCache();
+          // The event's channel carries no cutoff of its own. The server sets it just before it builds
+          // the event, so `created_at` stands in for it (see the offline DB's handler of this event).
+          this.advanceHiddenMessagesCutoff(
+            event.channel?.hide_messages_before ?? event.created_at,
+          );
         }
         break;
       }
@@ -3097,7 +3295,16 @@ export class Channel extends ChannelApi {
     }
   }
 
-  _initializeState(state: ChannelStateResponseFields) {
+  /**
+   * Applies a channel response's members, read state, pinned messages and other channel state.
+   *
+   * @param options.fromOfflineDb - The state was read from the offline DB, not sent by the API
+   *   (optional).
+   */
+  _initializeState(
+    state: ChannelStateResponseFields,
+    { fromOfflineDb = false }: { fromOfflineDb?: boolean } = {},
+  ) {
     const { state: clientState, user, userID } = this.getClient();
 
     if (state.members) {
@@ -3112,6 +3319,12 @@ export class Channel extends ChannelApi {
       }
     }
 
+    // A response sent before a mute change landed carries the old `notifications_muted`, and no
+    // event will correct it. Not for an offline restore: `client.mutedChannels` is empty until
+    // `connection.ok`, which re-syncs every stored channel anyway. A live response for a channel
+    // restored offline still syncs: `offlineMode` is cleared only after this runs.
+    if (!fromOfflineDb) this._syncMuteStatus({ fromServer: true });
+
     // Each channel response's `last_message_at` replaces the queried `latestMessageAt`. Callers
     // that place a message page set it before placing it, so the paginator can tell whether
     // the page reaches the newest message; this covers the responses whose page is not placed, such
@@ -3123,6 +3336,10 @@ export class Channel extends ChannelApi {
       (state.pinned_messages || []).map(formatMessage),
       this.pinnedMessagesPaginator.pageSize,
     );
+    // After both pages are placed, before the read state below reads the latest message: messages
+    // loaded before the user cleared the history (or restored from the offline DB) would otherwise
+    // merge with a page that no longer returns them.
+    this.dropMessagesBefore(getHiddenMessagesCutoff(state));
     if (state.pending_messages) {
       this.state.pending_messages = state.pending_messages;
     }
@@ -3185,6 +3402,35 @@ export class Channel extends ChannelApi {
         { changedUserIds: entries.map(([userId]) => userId) },
       );
     }
+  }
+
+  /**
+   * Drops every loaded message, pinned ones included, created at or before the user's cleared-history
+   * cutoff (`hide_messages_before`), the same boundary the server reads with. The interval that
+   * straddles it becomes the tail, so pagination does not ask for older messages the server would not
+   * return anyway. The cutoff is this user's only, so the channel's `last_message_at` (the queried
+   * one the channel list sorts by) stays as the server sent it.
+   */
+  private dropMessagesBefore(cutoff: TimestampNS | undefined) {
+    if (cutoff == null) return;
+    this.messagePaginator.truncate({
+      truncatedAt: cutoff,
+      inclusive: true,
+      keepsQueriedLatestMessageAt: true,
+    });
+    this.pinnedMessagesPaginator.truncate({ truncatedAt: cutoff, inclusive: true });
+    this.advanceHiddenMessagesCutoff(cutoff);
+  }
+
+  /**
+   * Publishes the user's cleared-history cutoff as `hiddenMessagesCutoff`, moving it forward only, as
+   * the server does. `client.threads` follows it to let go of the threads it hides.
+   */
+  private advanceHiddenMessagesCutoff(cutoff: TimestampNS | undefined) {
+    if (cutoff == null || !Number.isFinite(cutoff)) return;
+    const { hiddenMessagesCutoff } = this.state.getLatestValue();
+    if (hiddenMessagesCutoff != null && hiddenMessagesCutoff >= cutoff) return;
+    this.state.partialNext({ hiddenMessagesCutoff: cutoff });
   }
 
   _extendEventWithOwnReactions(

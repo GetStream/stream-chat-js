@@ -1,6 +1,7 @@
 import type {
   APIError,
   ChannelResponse,
+  ChannelStateResponseFields,
   Event,
   EventPayload,
   EventType,
@@ -28,11 +29,13 @@ import { StateStore } from '@stream-io/state-store';
 import {
   channelTracksReadLocally,
   formatMessage,
+  isDeletionBeforeTruncation,
   isServerConfirmedMessage,
   isThreadOnlyReply,
   runDetached,
 } from '../utils';
 import { nowNs } from '../utils/time';
+import { getHiddenMessagesCutoff } from '../utils/clearedHistory';
 import { isMessageUpdateReplayable } from './util';
 import { QUEUEABLE_OPERATIONS, runQueueableOperation } from './queueableOperations';
 import { getScheduledMessageFromEvent } from '../scheduledMessages/eventHandlers';
@@ -752,7 +755,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   }) => {
     const { message } = event;
 
-    if (message && !message.parent_id) {
+    if (message && !isThreadOnlyReply(message)) {
       return await this.queriesWithChannelGuard(
         { event, execute },
         async (executeOverride) =>
@@ -799,7 +802,9 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   };
 
   /**
-   * Sets `hidden` from the event type, as the event's channel does not carry it.
+   * Sets `hidden` from the event type, as the event's channel does not carry it. A `channel.hidden`
+   * with `clear_history` also deletes the channel's stored messages up to the event: the server
+   * hides them from this user for good, also after the channel is shown again.
    *
    * @param payload.event - The WS event we are trying to process.
    * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
@@ -814,15 +819,71 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   }) => {
     const { type, channel } = event;
 
-    if (channel && type) {
-      const hidden = type === 'channel.hidden';
+    if (!channel || !type) return [];
+
+    const hidden = type === 'channel.hidden';
+    const cid = channel.cid ?? event.cid;
+    const clearsHistory = event.type === 'channel.hidden' && event.clear_history && !!cid;
+    if (!clearsHistory) {
       return await this.upsertChannelData({
         channel: { ...channel, hidden },
         execute,
       });
     }
 
-    return [];
+    const queries = [
+      ...(await this.upsertChannelData({
+        channel: { ...channel, hidden },
+        execute: false,
+      })),
+      // The event's channel carries no cutoff of its own. The server sets it just before it builds the
+      // event, so `created_at` can be marginally later: a message created in between is deleted here
+      // too, and comes back with the next query of the channel, whose `hide_messages_before` is exact.
+      ...(await this.deleteMessagesForChannel({
+        cid,
+        truncated_at: channel.hide_messages_before ?? event.created_at,
+        execute: false,
+      })),
+    ];
+    if (execute) {
+      await this.executeSqlBatch(queries);
+    }
+    return queries;
+  };
+
+  /**
+   * Deletes the stored messages each channel's cleared history hides (`hide_messages_before`). A
+   * query response never returns them, so without this they outlive the clear in the DB, for
+   * example when it happened on another device or while this one was offline.
+   *
+   * @param payload.channels - The channel query or channel list query response's channels.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public deleteHiddenMessages = async ({
+    channels,
+    execute = true,
+  }: {
+    channels: Array<Pick<ChannelStateResponseFields, 'channel' | 'hide_messages_before'>>;
+    execute?: boolean;
+  }) => {
+    const queries: ExecuteBatchDBQueriesType = [];
+    for (const state of channels) {
+      const cid = state.channel?.cid;
+      const cutoff = getHiddenMessagesCutoff(state);
+      if (!cid || cutoff == null) continue;
+      queries.push(
+        ...(await this.deleteMessagesForChannel({
+          cid,
+          truncated_at: cutoff,
+          execute: false,
+        })),
+      );
+    }
+    if (execute && queries.length) {
+      await this.executeSqlBatch(queries);
+    }
+    return queries;
   };
 
   /**
@@ -1160,6 +1221,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
         type === 'notification.removed_from_channel') &&
       event.channel
     ) {
+      if (
+        type !== 'notification.removed_from_channel' &&
+        (await this.isStaleDeletion(event))
+      ) {
+        return [];
+      }
       return await this.deleteChannel({ cid: event.channel.cid, execute });
     }
 
@@ -1172,6 +1239,29 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     return [];
+  };
+
+  /**
+   * Whether a deletion event is a late one, of a deletion the channel was created again after (see
+   * `isDeletionBeforeTruncation`), as a sync replays it: its rows are the new channel's. Reads the
+   * stored instance's `truncated_at`, or the DB's when no instance has loaded the channel.
+   */
+  private isStaleDeletion = async (
+    event: EventPayload<'channel.deleted' | 'notification.channel_deleted'>,
+  ) => {
+    const deletedAt = event.channel?.deleted_at;
+    const cid = event.channel?.cid;
+    if (deletedAt == null || !cid) return false;
+    const loaded = this.client.channelManager.get(cid)?.data;
+    if (loaded) return isDeletionBeforeTruncation(deletedAt, loaded.truncated_at);
+    const { userId } = this.state.getLatestValue();
+    if (!userId) return false;
+    try {
+      const stored = await this.getChannels({ cids: [cid], userId });
+      return isDeletionBeforeTruncation(deletedAt, stored?.[0]?.channel?.truncated_at);
+    } catch {
+      return false;
+    }
   };
 
   /**

@@ -115,6 +115,11 @@ export type QueryChannelsResponseWithChannels = Omit<
 
 export type BlockedUsersState = { userIds: string[] };
 
+export type GlobalUnreadCountsState = {
+  totalUnreadCount: number;
+  unreadChannelsCount: number;
+};
+
 export type ChannelConfigsState = {
   configs: Configs;
 };
@@ -202,6 +207,7 @@ export class StreamChat extends ChatApi {
    */
   readonly channelServerConfigsStore: StateStore<ChannelConfigsState>;
   blockedUsers: StateStore<BlockedUsersState>;
+  readonly globalUnreadCounts: StateStore<GlobalUnreadCountsState>;
   setUserPromise: ConnectAPIResponse | null;
   state: ClientState;
   tokenManager: TokenManager;
@@ -294,6 +300,10 @@ export class StreamChat extends ChatApi {
       configs: {},
     });
     this.blockedUsers = new StateStore<BlockedUsersState>({ userIds: [] });
+    this.globalUnreadCounts = new StateStore<GlobalUnreadCountsState>({
+      totalUnreadCount: 0,
+      unreadChannelsCount: 0,
+    });
 
     this.moderation = new Moderation(this);
 
@@ -780,6 +790,7 @@ export class StreamChat extends ChatApi {
     }
     this.state = new ClientState({ client: this });
     this.threads.resetState();
+    this.globalUnreadCounts.partialNext({ totalUnreadCount: 0, unreadChannelsCount: 0 });
     this.messageMarks.clear();
     this.scheduledMessagePaginators.resetPaginatorStates();
     this.scheduledMessageStore.clear();
@@ -860,6 +871,49 @@ export class StreamChat extends ChatApi {
     } finally {
       this.tokenManager.reset();
     }
+  }
+
+  /**
+   * Mutes channels for the current user, and applies the response's mutes to `mutedChannels`.
+   *
+   * @param ...args - `[request, requestOptions]`. `request.channel_cids` are the channels to mute;
+   *   `requestOptions` carries per-request options such as an abort `signal` and is never
+   *   serialized into the request.
+   * @returns The server response.
+   */
+  override async muteChannel(...args: Parameters<ChatApi['muteChannel']>) {
+    const response = await super.muteChannel(...args);
+    // Applied now rather than on `notification.channel_mutes_updated`: a query response read in
+    // between already says muted, and is synced against `mutedChannels`.
+    const channelMutes = response.own_user?.channel_mutes;
+    if (channelMutes) {
+      this.mutedChannels = channelMutes;
+      this.channelManager.reflectMutedChannels();
+    }
+    return response;
+  }
+
+  /**
+   * Unmutes channels for the current user, and removes them from `mutedChannels`.
+   *
+   * @param ...args - `[request, requestOptions]`. `request.channel_cids` are the channels to
+   *   unmute; `requestOptions` carries per-request options such as an abort `signal` and is never
+   *   serialized into the request.
+   * @returns The server response.
+   */
+  override async unmuteChannel(...args: Parameters<ChatApi['unmuteChannel']>) {
+    const response = await super.unmuteChannel(...args);
+    // The response carries no mutes, so the unmuted channels are removed here, for the same reason
+    // as in `muteChannel`.
+    const unmuted = new Set(args[0]?.channel_cids ?? []);
+    const remaining = this.mutedChannels.filter(
+      (mute) => !mute.channel?.cid || !unmuted.has(mute.channel.cid),
+    );
+    if (remaining.length !== this.mutedChannels.length) {
+      this.mutedChannels = remaining;
+      this.channelManager.reflectMutedChannels();
+    }
+    return response;
   }
 
   /**
@@ -1163,6 +1217,41 @@ export class StreamChat extends ChatApi {
     }
   };
 
+  private _reflectUnreadChannelCounts(event: WSEvent) {
+    const patch: Partial<GlobalUnreadCountsState> = {};
+    if ('total_unread_count' in event && typeof event.total_unread_count === 'number') {
+      patch.totalUnreadCount = event.total_unread_count;
+    }
+    if ('unread_channels' in event && typeof event.unread_channels === 'number') {
+      patch.unreadChannelsCount = event.unread_channels;
+    }
+    if (Object.keys(patch).length > 0) {
+      this.globalUnreadCounts.partialNext(patch);
+    }
+  }
+
+  private _refreshUnreadChannelCountsAfterTruncation(cid: string) {
+    const channel = this.channelManager.get(cid);
+    if (!channel || channel.state.unreadCount === 0) return;
+
+    const countsAtRequest = this.globalUnreadCounts.getLatestValue();
+
+    this.unreadCounts()
+      .then(({ total_unread_count, channels }) => {
+        if (this.globalUnreadCounts.getLatestValue() !== countsAtRequest) return;
+
+        this.globalUnreadCounts.partialNext({
+          totalUnreadCount: total_unread_count,
+          unreadChannelsCount: channels.length,
+        });
+      })
+      .catch((error) =>
+        logger
+          .withExtraTags('_refreshUnreadChannelCountsAfterTruncation')
+          .warn('Refreshing the unread counts after a truncation failed.', { error }),
+      );
+  }
+
   _handleClientEvent(event: WSEvent) {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const client = this;
@@ -1190,6 +1279,16 @@ export class StreamChat extends ChatApi {
       client.channelManager.reflectMutedChannels();
       client.mutedUsers = event.me.mutes;
       client.blockedUsers.partialNext({ userIds: event.me.blocked_user_ids ?? [] });
+      client.globalUnreadCounts.partialNext({
+        totalUnreadCount: event.me.total_unread_count,
+        unreadChannelsCount: event.me.unread_channels,
+      });
+    }
+
+    this._reflectUnreadChannelCounts(event);
+
+    if (event.type === 'channel.truncated' && event.cid) {
+      this._refreshUnreadChannelCountsAfterTruncation(event.cid);
     }
 
     if (event.type === 'notification.message_new' && event.channel) {
@@ -1218,7 +1317,9 @@ export class StreamChat extends ChatApi {
     if (
       (event.type === 'channel.deleted' ||
         event.type === 'notification.channel_deleted') &&
-      event.cid
+      event.cid &&
+      // a late event of a deletion the channel was created again after
+      !this.channelManager.isStaleDeletion(event.cid, event.channel?.deleted_at)
     ) {
       const { cid } = event;
       client.state.deleteAllChannelReference(cid);
@@ -1494,6 +1595,11 @@ export class StreamChat extends ChatApi {
         channels,
         isLatestMessagesSet: true,
       });
+      // Detached: a failed cleanup must not fail the list, which never shows these messages anyway
+      // (`hydrateChannels` drops them in memory).
+      this.offlineDb.executeQuerySafely((db) => db.deleteHiddenMessages({ channels }), {
+        method: 'deleteHiddenMessages',
+      });
     }
     this.offlineDb?.executeQuerySafely(
       (db) => storeQueriedChannelsScheduledMessages(db, channels ?? []),
@@ -1620,7 +1726,7 @@ export class StreamChat extends ChatApi {
       // The message list's page is placed above; the pinned list's comes with _initializeState.
       // An active channel takes the response's members, read state and pinned messages as well:
       // they are newer than the ones it holds.
-      c._initializeState(channelState);
+      c._initializeState(channelState, { fromOfflineDb: offlineMode });
 
       if (channelState.scheduled_messages) {
         c.hydrateScheduledMessages(

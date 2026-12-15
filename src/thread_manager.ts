@@ -5,6 +5,10 @@ import { ConfigController } from './configuration/ConfigController';
 import { throttle } from './utils';
 import { EntityStore, type EntityStoreSubscriber } from './entityStore/EntityStore';
 import { ThreadPaginator } from './pagination/paginators/ThreadPaginator';
+import {
+  getMessageCreatedAtTimestamp,
+  isBeforeCutoff,
+} from './pagination/paginators/MessageIntervalPaginator';
 
 import type { Channel } from './channel';
 import type { StreamChat } from './client';
@@ -17,6 +21,7 @@ import type {
   MessageResponse,
   OwnUserResponse,
   ThreadStateResponse,
+  TimestampNS,
 } from './types';
 import { WithSubscriptions } from './utils/WithSubscriptions';
 
@@ -227,7 +232,10 @@ export class ThreadManager extends WithSubscriptions {
     }
   };
 
-  /** Listens for its channel's disposal the first time a thread on that channel is seen. */
+  /**
+   * Listens to its channel the first time a thread on that channel is seen: for its disposal, and for
+   * the user clearing its history (`hiddenMessagesCutoff`).
+   */
   private listenForDisposal = (thread: Thread) => {
     const { channel } = thread;
     if (this.disposalListeners.has(channel)) return;
@@ -238,9 +246,24 @@ export class ThreadManager extends WithSubscriptions {
     this.disposalListeners.set(
       channel,
       channel.state.subscribeWithSelector(
-        ({ pendingDisposal }) => ({ pendingDisposal }),
-        ({ pendingDisposal }) => {
-          if (pendingDisposal) this.releaseThreadsOfChannel(channel);
+        ({ hiddenMessagesCutoff, pendingDisposal }) => ({
+          hiddenMessagesCutoff,
+          pendingDisposal,
+        }),
+        ({ hiddenMessagesCutoff, pendingDisposal }, previous) => {
+          if (pendingDisposal) {
+            this.releaseThreadsOfChannel(channel);
+            return;
+          }
+          // Only a cutoff that moved: the first call reports the current state, and acting on it would
+          // release the very thread `register()` is registering.
+          if (
+            previous &&
+            hiddenMessagesCutoff != null &&
+            hiddenMessagesCutoff !== previous.hiddenMessagesCutoff
+          ) {
+            this.releaseThreadsBefore(channel, hiddenMessagesCutoff);
+          }
         },
       ),
     );
@@ -250,9 +273,29 @@ export class ThreadManager extends WithSubscriptions {
   private releaseThreadsOfChannel = (channel: Channel) => {
     this.disposalListeners.get(channel)?.();
     this.disposalListeners.delete(channel);
-    const onChannel = (thread: Thread) => thread.channel === channel;
-    this.threadStore.values().filter(onChannel).forEach(this.release);
-    const listed = (this.paginator.items ?? []).filter(onChannel);
+    this.releaseThreads((thread) => thread.channel === channel);
+  };
+
+  /**
+   * The user cleared the channel's history: the server no longer returns a thread whose parent was
+   * created at or before `cutoff` (`queryThreads` leaves it out, `getThread` answers 404), so it
+   * leaves the list and the store. An opened one is released as on its channel's disposal: whoever
+   * still holds the instance keeps it, unsubscribed, and opening the thread again builds a new one.
+   */
+  private releaseThreadsBefore = (channel: Channel, cutoff: TimestampNS) =>
+    this.releaseThreads(
+      (thread) =>
+        thread.channel === channel &&
+        isBeforeCutoff(
+          getMessageCreatedAtTimestamp(thread.state.getLatestValue().parentMessage),
+          { inclusive: true, truncatedAt: cutoff },
+        ),
+    );
+
+  /** Releases the matching threads from the store and removes them from the list. */
+  private releaseThreads = (matches: (thread: Thread) => boolean) => {
+    this.threadStore.values().filter(matches).forEach(this.release);
+    const listed = (this.paginator.items ?? []).filter(matches);
     if (!listed.length) return;
     this.paginator.batch(
       () => listed.forEach(({ id }) => this.paginator.removeItem({ id })),

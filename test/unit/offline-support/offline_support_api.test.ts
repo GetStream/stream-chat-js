@@ -1567,12 +1567,32 @@ describe('OfflineSupportApi', () => {
           expect(result).toEqual([]);
         });
 
-        it('returns empty query array if message is a thread reply', async () => {
+        it('returns empty query array if message is a thread-only reply', async () => {
           const result = await offlineDb.handleMessageUpdatedEvent({
             event: eventWithThreadReply,
           });
           expect(queriesWithChannelGuardSpy).not.toHaveBeenCalled();
           expect(result).toEqual([]);
+        });
+
+        it('updates a reply shown in the channel too, which has a row', async () => {
+          offlineDb.updateMessage.mockResolvedValue(['UPDATE * IN messages']);
+          const message = {
+            ...baseEvent.message,
+            parent_id: 'parent1',
+            show_in_channel: true,
+          } as MessageResponse;
+
+          const result = await offlineDb.handleMessageUpdatedEvent({
+            event: { ...messageUpdatedEvent, message },
+            execute: false,
+          });
+
+          expect(offlineDb.updateMessage).toHaveBeenCalledWith({
+            message,
+            execute: false,
+          });
+          expect(result).toEqual(['UPDATE * IN messages']);
         });
 
         it('calls updateMessage inside queriesWithChannelGuard when message exists without parent_id', async () => {
@@ -2460,6 +2480,75 @@ describe('OfflineSupportApi', () => {
           const result = await offlineDb.handleEvent({ event });
           expect(result).toEqual([]);
           expect(offlineDb.deleteChannel).not.toHaveBeenCalled();
+        });
+
+        describe('a late deletion event, of a channel created again since', () => {
+          const cid = 'messaging:again';
+          const deletedAt = 1_700_000_000_000_000_000;
+          const deletion = (type: string) =>
+            ({ type, cid, channel: { cid, deleted_at: deletedAt } }) as unknown as Event;
+          const loadChannel = (truncated_at: number) =>
+            client.hydrateChannels([
+              generateChannel({
+                channel: {
+                  id: 'again',
+                  own_capabilities: [],
+                  truncated_at,
+                  type: 'messaging',
+                },
+              } as unknown as ChannelAPIResponse),
+            ]);
+
+          it.each([['channel.deleted'], ['notification.channel_deleted']])(
+            'keeps the rows of the loaded channel (%s)',
+            async (type) => {
+              // a soft delete truncates the channel at `deleted_at`, and re-creating it keeps that
+              loadChannel(deletedAt);
+
+              expect(await offlineDb.handleEvent({ event: deletion(type) })).toEqual([]);
+              expect(offlineDb.deleteChannel).not.toHaveBeenCalled();
+              expect(offlineDb.getChannels).not.toHaveBeenCalled();
+            },
+          );
+
+          it('keeps the stored rows of a channel no instance has loaded', async () => {
+            offlineDb.getChannels.mockResolvedValue([
+              { channel: { cid, truncated_at: deletedAt }, members: [], messages: [] },
+            ]);
+
+            const result = await offlineDb.handleEvent({
+              event: deletion('channel.deleted'),
+            });
+
+            expect(result).toEqual([]);
+            expect(offlineDb.getChannels).toHaveBeenCalledWith({
+              cids: [cid],
+              userId: client.userId,
+            });
+            expect(offlineDb.deleteChannel).not.toHaveBeenCalled();
+          });
+
+          it('deletes a channel truncated before the deletion', async () => {
+            loadChannel(deletedAt - 1_000_000_000);
+
+            const result = await offlineDb.handleEvent({
+              event: deletion('channel.deleted'),
+            });
+
+            expect(result).toEqual(['delete-channel']);
+          });
+
+          it('deletes the stored rows when they predate the deletion', async () => {
+            offlineDb.getChannels.mockResolvedValue([
+              { channel: { cid }, members: [], messages: [] },
+            ]);
+
+            const result = await offlineDb.handleEvent({
+              event: deletion('channel.deleted'),
+            });
+
+            expect(result).toEqual(['delete-channel']);
+          });
         });
 
         describe('message.read_locally', () => {

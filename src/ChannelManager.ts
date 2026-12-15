@@ -1,6 +1,11 @@
 import { EventHandlerPipeline } from './EventHandlerPipeline';
 import { WithSubscriptions } from './utils/WithSubscriptions';
-import type { ChannelInput, ChannelStateResponseFields, EventType } from './types';
+import type {
+  ChannelInput,
+  ChannelStateResponseFields,
+  EventType,
+  TimestampNS,
+} from './types';
 import type { ChannelPaginator } from './pagination';
 import type { StreamChat } from './client';
 import type { Unsubscribe } from '@stream-io/state-store';
@@ -15,7 +20,12 @@ import type {
 import { filterConstrainsField } from './pagination/filterCompiler';
 import { Channel } from './channel';
 import { ChannelWatchStatus } from './channel_state';
-import { generateChannelTempId, getMemberUserId, runDetached } from './utils';
+import {
+  generateChannelTempId,
+  getMemberUserId,
+  isDeletionBeforeTruncation,
+  runDetached,
+} from './utils';
 import { EntityStore } from './entityStore/EntityStore';
 import { chatLoggerSystem } from './logger';
 
@@ -175,7 +185,13 @@ function routeToPaginators(channelManager: ChannelManager, channel: Channel) {
 }
 
 const channelDeletedHandler: LabeledEventHandler<EventHandlerContext> = {
-  handle: removeItem,
+  handle: (context) => {
+    const { channel } = context.event;
+    const deletedAt = channel && 'deleted_at' in channel ? channel.deleted_at : undefined;
+    const cid = getCidFromEvent(context.event);
+    if (cid && context.ctx.channelManager.isStaleDeletion(cid, deletedAt)) return;
+    return removeItem(context);
+  },
   id: 'ChannelManager:default-handler:channel.deleted',
 };
 
@@ -569,7 +585,11 @@ export class ChannelManager extends WithSubscriptions {
           channel.id?.startsWith('!members-') &&
           generateChannelTempId(Object.keys(channel.state.members)) === tempId,
       );
-      if (existing) return existing;
+      if (existing) {
+        // what to create it again by, should the server have deleted it unnoticed
+        if (data.members) existing._distinctMembers = data.members;
+        return existing;
+      }
     }
 
     return this.getOrCreateChannel(
@@ -691,6 +711,19 @@ export class ChannelManager extends WithSubscriptions {
   }
 
   /**
+   * Whether a deletion of `cid` at `deletedAt` (a `channel.deleted` /
+   * `notification.channel_deleted`) is of an earlier channel than the stored instance's, one the
+   * channel was created again after (see {@link isDeletionBeforeTruncation}): a late event. The SDK
+   * does not apply it, so the instance is not disposed or dropped from the lists. Listeners still
+   * get the event.
+   *
+   * @internal
+   */
+  isStaleDeletion(cid: string, deletedAt: TimestampNS | undefined) {
+    return isDeletionBeforeTruncation(deletedAt, this.get(cid)?.data?.truncated_at);
+  }
+
+  /**
    * Removes and disconnects ({@link Channel.disconnect}) every stored channel, and every superseded
    * one.
    *
@@ -704,7 +737,9 @@ export class ChannelManager extends WithSubscriptions {
 
   /**
    * Fans the client-owned `mutedChannels` out to every stored channel's `state.muteStatus` (a
-   * channel republishes only when its status changed, as this runs on every `health.check`).
+   * channel republishes only when its status changed). Runs whenever `mutedChannels` is replaced:
+   * on `notification.channel_mutes_updated` and on a `connection.ok` / `health.check` that carries
+   * `me`, which the periodic `health.check` does not.
    *
    * @internal
    */
