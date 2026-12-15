@@ -1,10 +1,12 @@
 import type { AxiosRequestConfig } from 'axios';
 import { AxiosError } from 'axios';
+import { TokenManager } from '@stream-io/ws/coordinator';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { requiresConnectionId } from '../../src/api-client';
 import { isAlreadyExistsError, parseError } from '../../src/errors';
 import { getClientWithUser } from './test-utils/getClient';
+import { tokenFor } from './test-utils/FakeWebSocket';
 
 import { StreamChat } from '../../src/client';
 import { StreamAPIError } from '../../src/types';
@@ -97,8 +99,7 @@ describe('ApiClient request options', () => {
 
   it('keeps the same signal across retries', async () => {
     const controller = new AbortController();
-    client.tokenManager.tokenProvider = async () => 'fresh-token';
-    client.tokenManager.type = 'provider';
+    client.tokenManager = new TokenManager(async () => 'fresh-token');
     requestSpy.mockRejectedValueOnce(
       Object.assign(new AxiosError('token expired'), {
         response: {
@@ -292,8 +293,8 @@ describe('ApiClient error wrapping', () => {
 
   it('does not retry TOKEN_EXPIRED for a static token', async () => {
     const tokenExpired = { code: 40, message: 'Token has expired', StatusCode: 401 };
-    client.tokenManager.type = 'static';
-    const loadTokenSpy = vi.spyOn(client.tokenManager, 'loadToken');
+    client.tokenManager = new TokenManager(() => 'static-token', { refreshable: false });
+    const loadTokenSpy = vi.spyOn(client.tokenManager, 'refresh');
     requestSpy.mockRejectedValue(foreignAxiosError(401, tokenExpired));
 
     const error = await client.api
@@ -311,8 +312,7 @@ describe('ApiClient error wrapping', () => {
 
     beforeEach(() => {
       vi.useFakeTimers();
-      client.tokenManager.tokenProvider = async () => 'fresh-token';
-      client.tokenManager.type = 'provider';
+      client.tokenManager = new TokenManager(async () => 'fresh-token');
     });
 
     afterEach(() => {
@@ -1053,10 +1053,26 @@ describe('ApiClient token loading', () => {
     await Promise.resolve();
     expect(requestSpy).not.toHaveBeenCalled();
 
-    provideToken('provided-token');
+    provideToken(tokenFor('amin'));
     await request;
 
-    expect(sentAuthorization()).toBe('provided-token');
+    expect(sentAuthorization()).toBe(tokenFor('amin'));
+  });
+
+  it('rejects a provider token that is for another user', async () => {
+    await expect(
+      client._setToken({ id: 'amin' }, async () => tokenFor('someone-else')),
+    ).rejects.toThrow(
+      'userToken does not have a user_id or is not matching with user.id',
+    );
+    expect(client.tokenManager?.token).toBeUndefined();
+  });
+
+  it('rejects a user with neither a token nor a provider', async () => {
+    await expect(client._setToken({ id: 'amin' }, undefined)).rejects.toThrow(
+      'user token should either be a string or a function',
+    );
+    expect(client.tokenManager).toBeUndefined();
   });
 
   it("rejects with the provider's error when the provider fails", async () => {

@@ -315,7 +315,7 @@ const client = StreamChat.getInstance(key, {
 **Kind:** signature · **Impact:** low
 
 - **v9:** writable fields `client.anonymous`, `client.browser`, `client.node`, `client.userID`, `client.clientID`.
-- **v10:** getters: `anonymous` (from `tokenManager.isAnonymous`), `browser` (from `config.client.browser`, else `typeof window`), `node`, `userId` and deprecated `userID` (from `user?.id`); `clientId` field plus deprecated `clientID` getter/setter. Assigning a getter without a setter throws in strict-mode code.
+- **v10:** getters: `anonymous`, `browser` (from `config.client.browser`, else `typeof window`), `node`, `userId` and deprecated `userID` (from `user?.id`); `clientId` field plus deprecated `clientID` getter/setter. Assigning a getter without a setter throws in strict-mode code.
 - **Migrate:** use `userId` / `clientId`; set `browser` through config; stop assigning `anonymous` / `node` / `userID` (connect through `connectUser` / `connectAnonymousUser`).
 - **Source:** `src/client.ts:211,251-277` (v10); `src/client.ts:353-391,711-713` (v9)
 
@@ -851,9 +851,9 @@ The removal of the `connection.changed` / `transport.changed` events is owned by
 **Kind:** signature · **Impact:** low
 
 - **v9:** `new TokenManager(secret?)`, `secret`, `user?: UserResponse`, `setTokenOrProvider(token, user: UserResponse)`, `validateToken(token, user: UserResponse)` threw "User token can not be empty" for an empty non-anonymous token; `getToken()` returned `undefined` for anonymous.
-- **v10:** `new TokenManager()` (constructor has no `secret`); `user?: TokenManagerMinimalUser` (`{ id; anon? }`); `setTokenOrProvider` / `validateToken` take `TokenManagerMinimalUser`; new `isAnonymous` getter; `getToken(): string` returns `''` for anonymous; an `undefined` token is no longer rejected up front (the connect fails later with "User token is not set..."). `client._setToken` / `_setUser` take `TokenManagerMinimalUser`.
-- **Migrate:** subclasses and mocks implement `isAnonymous`; do not rely on the early empty-token error.
-- **Source:** `src/token_manager.ts:8-150`, `src/client.ts:637-651` (v10); `src/token_manager.ts:15-147` (v9)
+- **v10:** the class and `TokenManagerMinimalUser` are removed. `client.tokenManager` is the `TokenManager` of `@stream-io/ws/coordinator`, shared by the requests and the WebSocket, and `undefined` before `connectUser`, for an anonymous user and after `disconnectUser`: `token`, `refreshable`, `isExpired()`, `getToken(): Promise<string>`, `refresh(refused?)`, `reset()`. There is no `setTokenOrProvider`, `validateToken`, `loadToken`, `tokenReady`, `isStatic`, `isAnonymous`, `type`, `tokenProvider` or `user`. `connectUser` rejects with "user token should either be a string or a function" for a user with neither, and with the user-ID mismatch error for a provider token of another user (v9 checked string tokens only). Requests refused with the same expired token share one call to the provider.
+- **Migrate:** read the token with `client.tokenManager?.token`; ask for another with `client.tokenManager?.refresh()`; use `client.anonymous` for the anonymous flag and `!client.tokenManager?.refreshable` where `isStatic()` was read. A token provider must return a JWT whose `user_id` is the connected user's.
+- **Source:** `src/client.ts` (`_setToken`, `_getToken`, `_tokenReady`) (v10); `src/token_manager.ts:15-147` (v9)
 
 <a id="dev-token-encoding"></a>
 

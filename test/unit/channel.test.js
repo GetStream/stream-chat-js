@@ -393,8 +393,8 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 		client.user = user;
 		client.user = { id: user.id };
 		client.wsPromise = Promise.resolve();
-		client.tokenManager.getToken = () => 'mock-token';
-		client.tokenManager.tokenReady = () => Promise.resolve();
+		client._getToken = () => 'mock-token';
+		client._tokenReady = () => Promise.resolve();
 		// A connection id is what makes a watch possible at all: the request layer holds any request
 		// that watches or subscribes to presence until one exists.
 		client.wsConnection._setStatus({ isHealthy: true });

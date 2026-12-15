@@ -106,7 +106,7 @@ describe('StreamChat getInstance', () => {
 				},
 			},
 		});
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 
 		const requestSpy = vi
 			.spyOn(client.axiosInstance, 'request')
@@ -126,7 +126,7 @@ describe('StreamChat getInstance', () => {
 	// from it may reach the query string.
 	it('getAppSettings forwards requestOptions passed after the empty request slot', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		const controller = new AbortController();
 
 		const requestSpy = vi
@@ -147,7 +147,7 @@ describe('StreamChat getInstance', () => {
 	// `appSettingsPromise` reader fails for the rest of the session.
 	it('getAppSettings does not keep a failed request', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		const requestSpy = vi
 			.spyOn(client.axiosInstance, 'request')
 			.mockRejectedValueOnce(new Error('Network Error'))
@@ -164,7 +164,7 @@ describe('StreamChat getInstance', () => {
 
 	it('getAppSettings keeps a newer request when an older one fails', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		let rejectFirst;
 		vi.spyOn(client.axiosInstance, 'request')
 			.mockImplementationOnce(
@@ -278,7 +278,7 @@ describe('Client userMuteStatus', function () {
 describe('Client anonymous auth type', () => {
 	it('should stay anonymous after the hello event replaces client.user', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 		client._setUser({ id: 'local-anon-id', anon: true });
 
 		expect(client.anonymous).to.be.true;
@@ -301,7 +301,7 @@ describe('Client anonymous auth type', () => {
 
 	it('should send an empty token rather than omitting it for anonymous sessions', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 
 		expect(client.api._getToken()).to.equal('');
 	});
@@ -310,7 +310,7 @@ describe('Client anonymous auth type', () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		const token =
 			'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYW1pbiJ9.1R88K_f1CC2yrR6j1_OzMEbasfS_dxRSNbundEDBlJI';
-		await client.tokenManager.setTokenOrProvider(token, { id: 'amin' });
+		await client._setToken({ id: 'amin' }, token);
 
 		expect(client.anonymous).to.be.false;
 		expect(client.getAuthType()).to.equal('jwt');
@@ -319,10 +319,10 @@ describe('Client anonymous auth type', () => {
 
 	it('should reset the anonymous flag on disconnect', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 		expect(client.anonymous).to.be.true;
 
-		client.tokenManager.reset();
+		await client.disconnectUser();
 
 		expect(client.anonymous).to.be.false;
 		expect(client.getAuthType()).to.equal('jwt');
@@ -364,7 +364,7 @@ describe('Client createGuest', () => {
 		await client.createGuest({ user: { id: 'guest-1' } });
 
 		expect(client.anonymous).to.be.false;
-		expect(client.tokenManager.token).to.be.undefined;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should restore state even when the request fails', async () => {
@@ -374,13 +374,13 @@ describe('Client createGuest', () => {
 		await expect(client.createGuest({ user: { id: 'guest-1' } })).rejects.toThrow(/boom/);
 
 		expect(client.anonymous).to.be.false;
-		expect(client.tokenManager.token).to.be.undefined;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should not touch the auth mode of an already authenticated client', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		const token = 'xyz.eyJ1c2VyX2lkIjoiYW1pbiJ9.xyz';
-		await client.tokenManager.setTokenOrProvider(token, { id: 'amin' });
+		await client._setToken({ id: 'amin' }, token);
 
 		let authTypeDuringRequest;
 		sinon.stub(ChatApi.prototype, 'createGuest').callsFake(async () => {
@@ -620,7 +620,7 @@ describe('Client watching requests across close/reopen', () => {
 		HeldWebSocket.instances = [];
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		vi.stubGlobal('WebSocket', HeldWebSocket);
-		client.tokenManager.getToken = () => tokenFor('user');
+		client._getToken = () => tokenFor('user');
 
 		// stubbed below _doRequest so the connection-id gate itself still runs
 		const request = vi
@@ -1051,26 +1051,25 @@ describe('Client connectUser', () => {
 describe('Client disconnectUser', () => {
 	it(`it should reset token manager after WS is disconnected, but before disconnect promise is resolved`, async () => {
 		const client = new StreamChat('', '');
-		client.tokenManager = {
-			reset: sinon.spy(),
-		};
+		const tokenManager = { reset: sinon.spy() };
+		client.tokenManager = tokenManager;
 		const { resolve, promise } = Promise.withResolvers();
 		client.wsConnection = { disconnect: () => promise };
 		const disconnectPromise = client.disconnectUser();
-		expect(client.tokenManager.reset.called).to.be.false;
+		expect(tokenManager.reset.called).to.be.false;
 		resolve();
 		await disconnectPromise;
-		expect(client.tokenManager.reset.called).to.be.true;
+		expect(tokenManager.reset.called).to.be.true;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should reset token manager even if WS disconnect fails', async () => {
 		const client = new StreamChat('', '');
-		client.tokenManager = {
-			reset: sinon.spy(),
-		};
+		const tokenManager = { reset: sinon.spy() };
+		client.tokenManager = tokenManager;
 		client.wsConnection = { disconnect: () => Promise.reject() };
 		await expect(client.disconnectUser()).rejects.toThrow();
-		expect(client.tokenManager.reset.called).to.be.true;
+		expect(tokenManager.reset.called).to.be.true;
 	});
 
 	describe('when a user connects before the close settles', () => {
@@ -1087,20 +1086,19 @@ describe('Client disconnectUser', () => {
 		});
 
 		it('keeps the next user token', async () => {
-			await client.connectUser({ id: 'a' }, async () => 'token-a');
+			await client.connectUser({ id: 'a' }, async () => tokenFor('a'));
 
 			const disconnectPromise = client.disconnectUser();
-			await client.connectUser({ id: 'b' }, async () => 'token-b');
+			await client.connectUser({ id: 'b' }, async () => tokenFor('b'));
 			resolveClose();
 			await disconnectPromise;
 
-			expect(client.tokenManager.token).to.equal('token-b');
-			expect(client.tokenManager.user.id).to.equal('b');
+			expect(client.tokenManager.token).to.equal(tokenFor('b'));
 		});
 
 		it('keeps the token of the same user reconnecting', async () => {
 			const user = { id: 'a' };
-			const tokenProvider = async () => 'token-a';
+			const tokenProvider = async () => tokenFor('a');
 			await client.connectUser(user, tokenProvider);
 
 			const disconnectPromise = client.disconnectUser();
@@ -1108,12 +1106,11 @@ describe('Client disconnectUser', () => {
 			resolveClose();
 			await disconnectPromise;
 
-			expect(client.tokenManager.token).to.equal('token-a');
-			expect(client.tokenManager.user).to.equal(user);
+			expect(client.tokenManager.token).to.equal(tokenFor('a'));
 		});
 
 		it('keeps an anonymous user anonymous', async () => {
-			await client.connectUser({ id: 'a' }, async () => 'token-a');
+			await client.connectUser({ id: 'a' }, async () => tokenFor('a'));
 
 			const disconnectPromise = client.disconnectUser();
 			await client.connectAnonymousUser();

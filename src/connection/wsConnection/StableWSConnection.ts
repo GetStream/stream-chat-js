@@ -4,72 +4,15 @@ import { toWSConnectError } from './connectError';
 import type {
   CoordinatorSocketConfig,
   CoordinatorSocketState,
-  TokenSource,
 } from '@stream-io/ws/coordinator';
 import type { ConnectionOpen, Event as StreamEvent } from '../../types';
 import type { WSConnection } from './WSConnection';
 import type { StreamChat } from '../../client';
-import type { TokenManager } from '../../token_manager';
 import type { WSConnectionConfig } from './types';
 
 const logger = chatLoggerSystem.getLogger('connection');
 
 type SocketUser = Exclude<CoordinatorSocketConfig['user'], (...args: never[]) => unknown>;
-
-/** When a JWT says it expires, in milliseconds since the epoch. Undefined when it does not say. */
-const tokenExpiresAt = (token: string | undefined): number | undefined => {
-  const payload = token?.split('.')[1];
-  if (!payload) return undefined;
-  try {
-    const { exp } = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
-    return typeof exp === 'number' ? exp * 1000 : undefined;
-  } catch {
-    return undefined;
-  }
-};
-
-/**
- * The token source the socket reads: the client's `TokenManager` itself, so the socket and the HTTP
- * requests hold one token and a refresh by either is used by the other.
- */
-const createSocketTokenSource = (tokenManager: TokenManager): TokenSource => {
-  /** A load the socket gave up waiting for: the next ask starts another. */
-  let abandoned: Promise<string> | null = null;
-
-  /** Waits for a load in flight (the first one, or a request's refresh) instead of repeating it. */
-  const settled = async () => {
-    const loading = tokenManager.tokenReady();
-    if (loading && loading !== abandoned) await loading.catch(() => undefined);
-  };
-
-  return {
-    get refreshable() {
-      return !tokenManager.isStatic();
-    },
-    get token() {
-      return tokenManager.token || undefined;
-    },
-    isExpired: (now = Date.now()) => {
-      const expiresAt = tokenExpiresAt(tokenManager.token);
-      return expiresAt !== undefined && expiresAt <= now;
-    },
-    getToken: async () => {
-      await settled();
-      // No token after a load means the provider failed: ask it again.
-      return tokenManager.token || tokenManager.loadToken();
-    },
-    refresh: async (refused) => {
-      await settled();
-      const { token } = tokenManager;
-      // Somebody else has loaded another token since this one was refused.
-      if (token && token !== refused) return token;
-      return tokenManager.loadToken();
-    },
-    abandon: () => {
-      abandoned = tokenManager.tokenReady();
-    },
-  };
-};
 
 /**
  * This client's WebSocket for one `connect()`: a `CoordinatorSocket` from `@stream-io/ws`, which
@@ -224,7 +167,8 @@ export class StableWSConnection {
         healthCheckGraceMs: config.healthCheckGracePeriodMs,
         pingIntervalMs: config.pingIntervalMs,
       },
-      tokens: client.anonymous ? undefined : createSocketTokenSource(client.tokenManager),
+      // The client's own token manager, shared with its requests: one token between them.
+      tokens: client.anonymous ? undefined : client.tokenManager,
       urlParams: config.urlParams,
       // Read at every dial: the client keeps its own user current (`user.updated`), and a redial
       // with the details of the first connect would write the old ones back.

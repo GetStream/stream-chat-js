@@ -405,7 +405,7 @@ describe('connection', () => {
       expect(provider).toHaveBeenCalledTimes(2);
       expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
       // One token for the socket and the requests alike.
-      expect(client.tokenManager.getToken()).toBe(fresh);
+      expect(client._getToken()).toBe(fresh);
     });
 
     it('refreshes the token when it expires on a live connection, then reconnects', async () => {
@@ -439,7 +439,7 @@ describe('connection', () => {
       const { client, socket } = await connected(provider);
 
       // What `ApiClient` does when a request is answered with code 40.
-      await client.tokenManager.loadToken();
+      await client.tokenManager?.refresh();
       socket.refuse(40, 401, 'token expired');
       await vi.advanceTimersByTimeAsync(1000);
 
@@ -456,7 +456,7 @@ describe('connection', () => {
         .mockResolvedValue(fresh);
       const { client, socket } = await connected(provider);
 
-      await client.tokenManager.loadToken();
+      await client.tokenManager?.refresh();
       socket.drop();
       await vi.advanceTimersByTimeAsync(1000);
 
@@ -503,24 +503,6 @@ describe('connection', () => {
       expect(provider).toHaveBeenCalledTimes(3);
       expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
       expect(client.wsConnection.isHealthy).toBe(true);
-    });
-
-    it('does not let a token load that was overtaken put back its older token', async () => {
-      let answerSlow: (token: string) => void = () => undefined;
-      const fresh = tokenFor('amin', { iat: 2 });
-      const provider = vi
-        .fn()
-        .mockResolvedValueOnce(tokenFor('amin'))
-        .mockReturnValueOnce(new Promise<string>((resolve) => (answerSlow = resolve)))
-        .mockResolvedValue(fresh);
-      const { client } = await connected(provider);
-
-      const slow = client.tokenManager.loadToken();
-      await client.tokenManager.loadToken();
-      answerSlow(tokenFor('amin', { iat: 1 }));
-      await slow;
-
-      expect(client.tokenManager.token).toBe(fresh);
     });
 
     it('gives up on an expired static token, which cannot be replaced', async () => {

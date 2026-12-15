@@ -9,7 +9,12 @@ import { ChannelWatchStatus } from './channel_state';
 import { ClientState } from './client_state';
 import { UploadManager } from './uploadManager';
 import { DevToken } from './signing';
-import { TokenManager, type TokenManagerMinimalUser } from './token_manager';
+import { TokenManager } from '@stream-io/ws/coordinator';
+import {
+  TOKEN_MISMATCH_MESSAGE,
+  toTokenError,
+} from './connection/wsConnection/connectError';
+import { UserFromToken } from './signing';
 import { ApiClient } from './api-client';
 import {
   axiosParamsSerializer,
@@ -104,6 +109,9 @@ import { ChatApi } from './gen-imports';
 import type { StreamResponse } from './types';
 
 const logger = chatLoggerSystem.getLogger('client');
+
+/** What the token handling needs of a user. */
+type MinimalUser = { id: string; anon?: boolean };
 const offlineDbLogger = chatLoggerSystem.getLogger('offline-db');
 
 export type QueryChannelsResponseWithChannels = Omit<
@@ -210,7 +218,12 @@ export class StreamChat extends ChatApi {
   readonly globalUnreadCounts: StateStore<GlobalUnreadCountsState>;
   setUserPromise: ConnectAPIResponse | null;
   state: ClientState;
-  tokenManager: TokenManager;
+  /**
+   * Holds the user's token for the requests and the WebSocket alike. Set by `connectUser`, unset
+   * for an anonymous user and after `disconnectUser`.
+   */
+  tokenManager?: TokenManager;
+  private _isAnonymous = false;
   user?: ClientUser;
   userAgent?: string;
   wsBaseURL?: string;
@@ -232,7 +245,7 @@ export class StreamChat extends ChatApi {
     return !this.browser;
   }
   get anonymous(): boolean {
-    return this.tokenManager.isAnonymous;
+    return this._isAnonymous;
   }
   get userId() {
     return this.user?.id;
@@ -339,8 +352,6 @@ export class StreamChat extends ChatApi {
     this.wsConnection.registerSubscriptions();
     this.wsPromise = null;
     this.setUserPromise = null;
-
-    this.tokenManager = new TokenManager();
 
     this.messageStore = new EntityStore<LocalMessage>({
       getEntityId: (message) => message.id,
@@ -573,10 +584,70 @@ export class StreamChat extends ChatApi {
    */
   setUser = this.connectUser;
 
-  _setToken = (user: TokenManagerMinimalUser, userTokenOrProvider: TokenOrProvider) =>
-    this.tokenManager.setTokenOrProvider(userTokenOrProvider, user);
+  /**
+   * Holds the token or the provider of `user`, and loads the first token.
+   *
+   * @throws When the token is not a string or function, or does not match `user.id`.
+   */
+  _setToken = async (user: MinimalUser, userTokenOrProvider: TokenOrProvider) => {
+    this.tokenManager?.reset();
+    this.tokenManager = undefined;
+    this._isAnonymous = !!user.anon;
+    // Anonymous users may have no token.
+    if (user.anon && !userTokenOrProvider) return;
 
-  _setUser(user: TokenManagerMinimalUser) {
+    const isProvider = typeof userTokenOrProvider === 'function';
+    if (typeof userTokenOrProvider !== 'string' && !isProvider) {
+      throw new Error('user token should either be a string or a function');
+    }
+    // A provider's tokens are checked by the manager, as each is loaded.
+    if (!isProvider && UserFromToken(userTokenOrProvider) !== user.id) {
+      throw new Error(TOKEN_MISMATCH_MESSAGE);
+    }
+
+    const tokenManager = new TokenManager(
+      isProvider ? userTokenOrProvider : () => userTokenOrProvider,
+      // A token given as a string cannot be replaced.
+      { refreshable: isProvider, userId: user.id },
+    );
+    this.tokenManager = tokenManager;
+    try {
+      await tokenManager.getToken();
+    } catch (error) {
+      throw toTokenError(error);
+    }
+  };
+
+  /**
+   * The token requests are sent with.
+   *
+   * @internal
+   * @throws When there is no token and the user is not anonymous.
+   */
+  _getToken(): string {
+    const token = this.tokenManager?.token;
+    if (token) return token;
+    if (this._isAnonymous) return '';
+
+    throw new Error(
+      `User token is not set. Either client.connectUser wasn't called or client.disconnectUser was called`,
+    );
+  }
+
+  /**
+   * Waits for a token being loaded, and loads the first one when there is none.
+   *
+   * @internal
+   */
+  async _tokenReady(): Promise<void> {
+    try {
+      await this.tokenManager?.getToken();
+    } catch (error) {
+      throw toTokenError(error);
+    }
+  }
+
+  _setUser(user: MinimalUser) {
     // Mirrors the backend's copy of the user, with reserved and own-user properties.
     this.user = user;
     // The copy given to `connectUser`, used for requests.
@@ -806,9 +877,12 @@ export class StreamChat extends ChatApi {
 
     // Deferred so the long-poll close can still authenticate; a newer connect may have set the next
     // user and token by then.
+    const { tokenManager } = this;
     closePromise
       .finally(() => {
-        if (!this.userId) this.tokenManager.reset();
+        tokenManager?.reset();
+        if (this.tokenManager === tokenManager) this.tokenManager = undefined;
+        if (!this.userId) this._isAnonymous = false;
       })
       .catch((err) =>
         logger
@@ -839,7 +913,7 @@ export class StreamChat extends ChatApi {
     const anonymousUser = {
       id: randomId(),
       anon: true,
-    } satisfies TokenManagerMinimalUser;
+    } satisfies MinimalUser;
 
     this._setToken(anonymousUser, '');
     this._setUser(anonymousUser);
@@ -856,20 +930,15 @@ export class StreamChat extends ChatApi {
    * @returns The created guest user and its access token.
    */
   override async createGuest(...args: Parameters<ChatApi['createGuest']>) {
-    if (this.tokenManager.token || this.tokenManager.tokenProvider) {
-      return await super.createGuest(...args);
-    }
+    if (this.tokenManager) return await super.createGuest(...args);
 
-    // Set token to anonymous so API accepts the request
-    await this.tokenManager.setTokenOrProvider('', {
-      id: this.userId ?? '!anon',
-      anon: true,
-    });
-
+    // Sent as anonymous, so the API accepts the request.
+    const wasAnonymous = this._isAnonymous;
+    this._isAnonymous = true;
     try {
       return await super.createGuest(...args);
     } finally {
-      this.tokenManager.reset();
+      this._isAnonymous = wasAnonymous;
     }
   }
 
