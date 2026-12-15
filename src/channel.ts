@@ -257,6 +257,8 @@ export class Channel extends ChannelApi {
    * no query is left, a watched channel reloads and an unwatched one queries its newest page.
    */
   private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
+  /** `created_at` of the newest rewind applied. */
+  private _lastRewindAt: TimestampNS | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -3017,8 +3019,17 @@ export class Channel extends ChannelApi {
       // `unread_count` is the user's total.
       case 'channel.rewound':
       case 'notification.channel_rewound': {
+        // rewind events can arrive out of order, and an older one's ranges are part of the newer one's
+        const { rewind } = event;
+        if (
+          rewind &&
+          this._lastRewindAt != null &&
+          rewind.created_at <= this._lastRewindAt
+        )
+          break;
         if (event.channel) channel.data = { ...channel.data, ...event.channel };
-        if (!event.rewind) break;
+        if (!rewind) break;
+        this._lastRewindAt = rewind.created_at;
         const hiddenRanges = event.hidden_ranges ?? [];
         const { removed, removedFromHead, serverMessageLeft } =
           this.messagePaginator.rewind(hiddenRanges);

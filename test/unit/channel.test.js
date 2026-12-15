@@ -2592,6 +2592,29 @@ describe('Channel _handleChannelEvent', function () {
 			expect(ids()).toEqual(['m1']);
 		});
 
+		it('ignores a rewind older than the one already applied', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+
+			channel._handleChannelEvent(
+				rewoundEvent({
+					channel: { name: 'newer', last_message_at: convertDateToTimestamp(at(1)) },
+					rewind: { created_at: convertDateToTimestamp(at(6)) },
+					hidden_ranges: [range(1, 5)],
+				}),
+			);
+			channel._handleChannelEvent(
+				rewoundEvent({
+					channel: { name: 'older', last_message_at: convertDateToTimestamp(at(2)) },
+				}),
+			);
+
+			expect(ids()).toEqual(['m1']);
+			expect(channel.data.name).toBe('newer');
+			expect(channel.messagePaginator.latestMessageAt).toBe(
+				convertDateToTimestamp(at(1)),
+			);
+		});
+
 		it('removes the messages of every hidden range and keeps those between them', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
 
