@@ -203,12 +203,16 @@ describe('socket ↔ network wiring', () => {
     it('reports going down after disconnect(), which dispatches no event at all', async () => {
       // The case the store exists for: `closeConnection()` calls `disconnect()`, which dispatches
       // nothing while the store still tells the truth.
-      markSocketUp(connection);
+      FakeWebSocket.install();
+      const client = new StreamChat('api-key', {
+        client: { allowServerSideConnect: true },
+      });
+      await client.connectUser({ id: 'amin' }, tokenFor('amin'));
 
       const onEvent = vi.fn();
       client.on('connection.changed', onEvent);
 
-      await connection.disconnect(0);
+      await client.wsConnection.connection?.disconnect(0);
 
       expect(client.wsConnection.state.getLatestValue().isHealthy).toBe(false);
       expect(client.wsConnection.state.getLatestValue().lastUnhealthyAt).toBeInstanceOf(

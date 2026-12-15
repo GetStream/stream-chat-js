@@ -211,8 +211,6 @@ export class StableWSConnection {
     const { socket } = this;
     // The socket's `closed` state drops the status synchronously.
     const closed = socket?.disconnect(timeout) ?? Promise.resolve();
-    // For a socket that could not say so itself.
-    this._applySocketState({ cause: undefined, kind: 'closed', reason: 'user' });
 
     return closed.finally(() => {
       if (socket && this.socket === socket) this.dropSocket();

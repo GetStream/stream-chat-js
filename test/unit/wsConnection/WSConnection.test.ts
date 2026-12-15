@@ -303,9 +303,11 @@ describe('client.wsConnection', () => {
       //
       // `ThreadManager` used to gate its post-reconnect reload on that event and so never reloaded
       // after a backgrounded app came back.
-      const socket = client.wsConnection.connection;
-      if (!socket) throw new Error('socket missing');
-      markSocketUp(socket);
+      FakeWebSocket.install();
+      const client = new StreamChat('api-key', {
+        client: { allowServerSideConnect: true },
+      });
+      await client.connectUser({ id: 'amin' }, tokenFor('amin'));
 
       const dispatch = vi.spyOn(client, 'dispatchEvent');
       await client.wsConnection.disconnect(0);
