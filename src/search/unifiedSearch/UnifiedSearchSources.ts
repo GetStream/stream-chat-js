@@ -39,7 +39,7 @@ const MAX_EMPTY_CHANNEL_PAGE_REFETCHES = 3;
  * One section of a {@link UnifiedSearch}: an ordinary search source whose typing pause and request
  * are shared with the other sections. Loading more sends this section's request alone.
  */
-abstract class UnifiedSearchSection<T> extends BaseSearchSource<T> {
+abstract class UnifiedSearchSource<T> extends BaseSearchSource<T> {
   abstract readonly type: UnifiedSearchSectionType;
   protected readonly unifiedSearch: UnifiedSearch;
 
@@ -100,6 +100,23 @@ abstract class UnifiedSearchSection<T> extends BaseSearchSource<T> {
     return typeof status === 'number' && RETRYABLE_HTTP_STATUSES.has(status);
   }
 
+  /** What identifies an item, for dropping repeats. */
+  protected abstract itemKey(item: T): string;
+
+  /**
+   * Drops items already loaded and repeats within the page: a result can move to a later page
+   * between two requests, and would show twice.
+   */
+  protected filterDuplicates(items: T[]): T[] {
+    const seen = new Set((this.items ?? []).map((item) => this.itemKey(item)));
+    return items.filter((item) => {
+      const key = this.itemKey(item);
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }
+
   /**
    * Asks the {@link UnifiedSearch} for this section's part of a request: the first page of
    * `searchQuery`, or the next page with `cursor` (this section's own by default).
@@ -122,7 +139,7 @@ abstract class UnifiedSearchSection<T> extends BaseSearchSource<T> {
  * The people section of a {@link UnifiedSearch}. Keeps the current user when their name matches: what
  * opening that row does is the UI's choice.
  */
-export class UnifiedSearchUserSource extends UnifiedSearchSection<FullUserResponse> {
+export class UnifiedSearchUserSource extends UnifiedSearchSource<FullUserResponse> {
   readonly type = 'users';
 
   /**
@@ -139,7 +156,11 @@ export class UnifiedSearchUserSource extends UnifiedSearchSection<FullUserRespon
     options: SearchQueryOptions = {},
   ): Promise<QueryReturnValue<FullUserResponse>> {
     const { next, users } = await this.requestPart('users', searchQuery, options);
-    return { items: users ?? [], next };
+    return { items: this.filterDuplicates(users ?? []), next };
+  }
+
+  protected itemKey(user: FullUserResponse) {
+    return user.id;
   }
 
   protected filterQueryResults(items: FullUserResponse[]) {
@@ -162,10 +183,11 @@ const toChannelItems = (results: ChannelStateResponseFields[] | undefined) => {
  * result's first members in `members`. Nothing is put in the channel store: opening a result gets its
  * `Channel` then (`client.channel(type, id)`).
  *
- * The server can answer a page with no channels and a cursor for more. The section then loads the
- * next page, up to 3 times in a row, so a list never gets an empty page with more to load.
+ * The server can answer a page with no channels (or only ones already loaded) and a cursor for more.
+ * The section then loads the next page, up to 3 times in a row, so a list never gets an empty page
+ * with more to load.
  */
-export class UnifiedSearchChannelSource extends UnifiedSearchSection<ChannelResponse> {
+export class UnifiedSearchChannelSource extends UnifiedSearchSource<ChannelResponse> {
   readonly type = 'channels';
 
   /**
@@ -182,16 +204,20 @@ export class UnifiedSearchChannelSource extends UnifiedSearchSection<ChannelResp
     options: SearchQueryOptions = {},
   ): Promise<QueryReturnValue<ChannelResponse>> {
     let answer = await this.requestPart('channels', searchQuery, options);
-    let items = toChannelItems(answer.channels);
+    let items = this.filterDuplicates(toChannelItems(answer.channels));
     for (
       let refetches = 0;
       !items.length && answer.next && refetches < MAX_EMPTY_CHANNEL_PAGE_REFETCHES;
       refetches++
     ) {
       answer = await this.requestPart('channels', searchQuery, options, answer.next);
-      items = toChannelItems(answer.channels);
+      items = this.filterDuplicates(toChannelItems(answer.channels));
     }
     return { items, next: answer.next };
+  }
+
+  protected itemKey(channel: ChannelResponse) {
+    return channel.cid;
   }
 
   protected filterQueryResults(items: ChannelResponse[]) {
@@ -204,7 +230,7 @@ export class UnifiedSearchChannelSource extends UnifiedSearchSection<ChannelResp
  * its first members. The server's note that only part of the user's channels were searched is kept in
  * `lastQueryWarning`.
  */
-export class UnifiedSearchMessageSource extends UnifiedSearchSection<SearchResultMessage> {
+export class UnifiedSearchMessageSource extends UnifiedSearchSource<SearchResultMessage> {
   readonly type = 'messages';
 
   /**
@@ -228,7 +254,15 @@ export class UnifiedSearchMessageSource extends UnifiedSearchSection<SearchResul
     const items = (results ?? [])
       .map(({ message }) => message)
       .filter((message): message is SearchResultMessage => !!message);
-    return { items, next, warning: resultsWarning?.warning_description };
+    return {
+      items: this.filterDuplicates(items),
+      next,
+      warning: resultsWarning?.warning_description,
+    };
+  }
+
+  protected itemKey(message: SearchResultMessage) {
+    return message.id;
   }
 
   protected filterQueryResults(items: SearchResultMessage[]) {

@@ -430,6 +430,62 @@ describe('UnifiedSearch', () => {
       });
     });
 
+    it('drops results already loaded when a next page repeats them', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      const controller = controllerFor(unifiedSearch);
+      searchAll.mockResolvedValueOnce(response(firstPage()));
+      controller.search('ali');
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      searchAll.mockResolvedValueOnce(
+        response({
+          messages: {
+            results: [
+              { message: message('m1', 'messaging:c1') },
+              { message: message('m2', 'messaging:c2') },
+              { message: message('m2', 'messaging:c2') },
+            ],
+          },
+        }),
+      );
+      await unifiedSearch.messages.executeQuery();
+
+      expect(unifiedSearch.messages.items?.map(({ id }) => id)).toEqual(['m1', 'm2']);
+    });
+
+    it('drops repeats within a first page', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      const controller = controllerFor(unifiedSearch, true);
+      const ann = generateUser({ id: 'ann' }) as FullUserResponse;
+      searchAll.mockResolvedValueOnce(
+        response({ channels: {}, messages: {}, users: { users: [ann, ann] } }),
+      );
+      controller.search('ann');
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      expect(unifiedSearch.users.items).toEqual([ann]);
+    });
+
+    it('loads past a channels page holding only channels already loaded', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      const controller = controllerFor(unifiedSearch);
+      const first = generateChannel({ channel: { id: 'c1' } });
+      const later = generateChannel({ channel: { id: 'later' } });
+      searchAll.mockResolvedValueOnce(
+        response({ channels: { channels: [first], next: 'c-2' }, messages: {} }),
+      );
+      controller.search('ali');
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      searchAll
+        .mockResolvedValueOnce(response({ channels: { channels: [first], next: 'c-3' } }))
+        .mockResolvedValueOnce(response({ channels: { channels: [later] } }));
+      await unifiedSearch.channels.executeQuery();
+
+      expect(searchAll).toHaveBeenCalledTimes(3);
+      expect(unifiedSearch.channels.items).toEqual([first.channel, later.channel]);
+    });
+
     it('does nothing during the typing pause', async () => {
       const unifiedSearch = new UnifiedSearch(client);
       const controller = controllerFor(unifiedSearch);
