@@ -1,4 +1,4 @@
 export * from './ConnectionIdManager';
 export * from './ConnectionRecoveryManager';
-export * from './networkConnection';
+export type { NetworkStatusReporter } from '@stream-io/ws/coordinator';
 export * from './wsConnection';

@@ -785,7 +785,7 @@ The removal of the `connection.changed` / `transport.changed` events is owned by
 **Kind:** behavior · **Impact:** low · **PR:** #1889
 
 - **v9:** with `enableWSFallback`, the WS connect used a 6 s timeout; on WS failure it dispatched `transport.changed` and stored the fallback on `client.wsFallback`; skipped when `navigator.onLine` was false; the fallback registered its own window listeners; long-poll at `/longpoll` authenticated via query params.
-- **v10:** the WS uses `connectTimeoutMs` (15 s); local event `connection.fallback_activated` (`mode: 'longpoll'`); fallback at `client.wsConnection.fallback`; skipped when a real network reporter says offline (ignores the WS-mirroring default reporter); network changes reach it through `client.networkConnection`; `/api/v2/longpoll` with an `Authorization` header; the client never returns to WebSocket.
+- **v10:** the WS uses `connectTimeoutMs` (15 s); local event `connection.fallback_activated` (`mode: 'longpoll'`); fallback at `client.wsConnection.fallback`; skipped when the device is reported offline; network changes reach it through `client.networkConnection`; `/api/v2/longpoll` with an `Authorization` header; the client never returns to WebSocket.
 - **Migrate:** enable via `config.client.wsConnection.enableWSFallback`; lower `connectTimeoutMs` to keep the faster switch.
 - **Source:** `src/connection/wsConnection/WSConnection.ts:237-310`, `src/connection/wsConnection/WSConnectionFallback.ts`, `src/api-client.ts:23` (v10); `src/client.ts:1840-1895`, `src/connection_fallback.ts:33-60` (v9)
 
@@ -807,9 +807,9 @@ The removal of the `connection.changed` / `transport.changed` events is owned by
 **Kind:** behavior · **Impact:** medium · **PR:** #1859, #1833
 
 - **v9:** `isomorphic-ws` (the `ws` package in Node); online/offline from window listeners registered by the socket.
-- **v10:** global `WebSocket` only; device network status from `client.networkConnection` (browser reporter installed automatically; elsewhere a stand-in that mirrors the socket until `config.client.networkConnection.statusReporter` or `client.networkConnection.setStatusReporter(...)` supplies one, e.g. NetInfo on RN). Dependency removal: [WebSocket on Node](#websocket-on-node).
+- **v10:** global `WebSocket` only; device network status from `client.networkConnection`, the `NetworkMonitor` of `@stream-io/ws` that the WebSocket reads too: `state: StateStore<{ isOnline, lastOnlineAt, lastOfflineAt }>`, `isOnline`, `isOffline`, `setStatus`, `setStatusReporter`, `setForegroundReporter`, `notifyForeground`. A browser reporter is installed automatically; elsewhere the status stays unknown until `config.client.networkConnection.statusReporter` or `client.networkConnection.setStatusReporter(...)` supplies one, e.g. NetInfo on RN. The `NetworkStatusReporter` type is exported; there is no `NetworkConnectionObserver` class. Dependency removal: [WebSocket on Node](#websocket-on-node).
 - **Migrate:** Node without a global `WebSocket` (below 22) is not supported; RN apps should install a NetInfo-based `statusReporter` to get fast reconnects when the network returns.
-- **Source:** `src/connection/wsConnection/StableWSConnection.ts:363`, `src/connection/networkConnection/reporters.ts:1-85`, `src/connection/networkConnection/NetworkConnectionObserver.ts:92-281` (v10); `src/connection.ts:1,99,324` (v9)
+- **Source:** `src/connection/wsConnection/StableWSConnection.ts:363`, `src/client.ts` (`networkConnection`), `src/connection/wsConnection/WSConnection.ts` (v10); `src/connection.ts:1,99,324` (v9)
 
 <a id="stream-api-error"></a>
 

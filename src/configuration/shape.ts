@@ -1,8 +1,4 @@
-import type {
-  ConnectionRecoveryManagerConfig,
-  NetworkConnectionObserverConfig,
-  WSConnectionConfig,
-} from '../connection';
+import type { ConnectionRecoveryManagerConfig, WSConnectionConfig } from '../connection';
 import type {
   ChannelDeclarativeConfig,
   ClientDeclarativeConfig,
@@ -462,13 +458,10 @@ const CONNECTION_RECOVERY_FIELDS: Record<
   },
 };
 
-const NETWORK_CONNECTION_FIELDS: Record<
-  keyof NetworkConnectionObserverConfig,
-  ConfigNode
-> = {
+const NETWORK_CONNECTION_FIELDS: Record<'statusReporter', ConfigNode> = {
   statusReporter: {
     description:
-      "The platform listener that reports the device's network status. A browser reporter is installed automatically; everywhere else a stand-in mirrors the WebSocket until a real one is supplied, so React Native should still install its own.",
+      "The platform listener that reports the device's network status. A browser reporter is installed automatically; everywhere else the status stays unknown until one is supplied, so React Native should install its own.",
     kind: 'value',
     type: 'function',
   },

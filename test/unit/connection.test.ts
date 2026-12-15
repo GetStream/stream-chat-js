@@ -525,14 +525,14 @@ describe('connection', () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(FakeWebSocket.instances).toHaveLength(1);
 
-      client.wsConnection.networkMonitor.notifyForeground();
+      client.networkConnection.notifyForeground();
       await vi.advanceTimersByTimeAsync(0);
 
       expect(FakeWebSocket.instances).toHaveLength(2);
       expect(client.wsConnection.isHealthy).toBe(true);
 
       // The watch ended with the new connection.
-      client.wsConnection.networkMonitor.notifyForeground();
+      client.networkConnection.notifyForeground();
       await vi.advanceTimersByTimeAsync(0);
       expect(FakeWebSocket.instances).toHaveLength(2);
     });
@@ -558,7 +558,7 @@ describe('connection', () => {
       await vi.advanceTimersByTimeAsync(1000);
       await client.closeConnection();
 
-      client.wsConnection.networkMonitor.notifyForeground();
+      client.networkConnection.notifyForeground();
       await vi.advanceTimersByTimeAsync(1000);
 
       expect(FakeWebSocket.instances).toHaveLength(1);

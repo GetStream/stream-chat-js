@@ -9,7 +9,8 @@ import { ChannelWatchStatus } from './channel_state';
 import { ClientState } from './client_state';
 import { UploadManager } from './uploadManager';
 import { DevToken } from './signing';
-import { TokenManager } from '@stream-io/ws/coordinator';
+import { NetworkMonitor, TokenManager } from '@stream-io/ws/coordinator';
+import type { NetworkStatusReporter } from '@stream-io/ws/coordinator';
 import {
   TOKEN_MISMATCH_MESSAGE,
   toTokenError,
@@ -76,7 +77,6 @@ import { ChannelManager } from './ChannelManager';
 import {
   ConnectionIdManager,
   ConnectionRecoveryManager,
-  NetworkConnectionObserver,
   WSConnection,
 } from './connection';
 import { MessageDeliveryReporter } from './messageDelivery';
@@ -167,13 +167,15 @@ export class StreamChat extends ChatApi {
    */
   connectionRecovery: ConnectionRecoveryManager;
   /**
-   * The device's network status, separate from the WebSocket's ({@link wsConnection}). Platforms
-   * report it through `client.config.set({ client: { networkConnection: { statusReporter } } })` or
-   * `client.networkConnection.setStatusReporter(...)`. Browsers get a reporter automatically;
-   * elsewhere a stand-in mirrors the WebSocket. `isOnline` is `undefined` (unknown, not offline)
-   * until something reports.
+   * The device's network status, separate from the WebSocket's ({@link wsConnection}): the
+   * `NetworkMonitor` of `@stream-io/ws`, which the WebSocket reads too. Platforms report it through
+   * `client.config.set({ client: { networkConnection: { statusReporter } } })` or
+   * `client.networkConnection.setStatusReporter(...)`. Browsers get a reporter automatically.
+   * `isOnline` is `undefined` (unknown, not offline) until something reports.
    */
-  networkConnection: NetworkConnectionObserver;
+  networkConnection: NetworkMonitor;
+  /** The reporter the config last named, to tell a changed declaration from a re-derivation. */
+  private declaredNetworkStatusReporter?: NetworkStatusReporter;
   /**
    * The connection ID (the WebSocket's, or the long-poll's after an `enableWSFallback` switch). A
    * request with `watch` or `presence` waits here for the handshake (see `requiresConnectionId`).
@@ -341,11 +343,9 @@ export class StreamChat extends ChatApi {
       this.setBaseURL(`http://${streamLocalTestHost}`);
     }
 
-    // Both before the WebSocket, which subscribes to the network store and drives the ID's
-    // lifecycle.
+    // Both before the WebSocket, which subscribes to the network and drives the ID's lifecycle.
     this.connectionIdManager = new ConnectionIdManager();
-    this.networkConnection = new NetworkConnectionObserver({ client: this });
-    this.networkConnection.registerSubscriptions();
+    this.networkConnection = new NetworkMonitor({ logger });
 
     // The socket itself opens in `connectUser`.
     this.wsConnection = new WSConnection({ client: this });
@@ -408,8 +408,13 @@ export class StreamChat extends ChatApi {
     const config = this.config.getConfig('client');
 
     this.connectionRecovery.initializeConfig(config?.connectionRecovery);
-    // Installs the platform listener named by the slice, falling back to the browser default.
-    this.networkConnection.initializeConfig(config?.networkConnection);
+    // Only a changed declaration is installed: installing forgets the last status, and a
+    // re-derivation must not undo a `setStatusReporter()` call.
+    const statusReporter = config?.networkConnection?.statusReporter;
+    if (statusReporter !== this.declaredNetworkStatusReporter) {
+      this.declaredNetworkStatusReporter = statusReporter;
+      this.networkConnection.setStatusReporter(statusReporter);
+    }
     this.wsConnection.initializeConfig(config?.wsConnection);
     this.reminders.initializeConfig(config?.reminders);
     this.threads.initializeConfig(config?.threads);

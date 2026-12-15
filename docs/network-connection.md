@@ -62,29 +62,23 @@ registered after the client exists:
 client.networkConnection.setStatusReporter(reporter);
 ```
 
-Either survives a later `client.config.set`, and whichever was set last wins.
+Either survives a later `client.config.set`, and whichever was set last wins. Installing a reporter
+forgets what the previous one said: the status is unknown until the new one reports.
 
 **In a browser you do not need to do this.** That exact reporter is installed for you when
 `window.addEventListener` exists and `navigator.onLine` is a boolean. Supply your own only to replace
 it.
 
-### Everywhere else, install one — and read this if you do not
+### Everywhere else, install one
 
-A host that cannot answer the question gets a stand-in that **mirrors this client's WebSocket**, so an
-integration that forgets the setup has a signal rather than nothing at all. (It reads the WebSocket's
-status store, so after an [`enableWSFallback`](#long-poll-fallback) switch it mirrors the long-poll.)
+A host that cannot answer the question has no reporter, and the status stays **unknown**
+(`undefined`) until you install one or call `setStatus`. Nothing breaks: the WebSocket finds a dead
+connection by its own check. What you lose is the faster reaction to the network going and
+returning, and the "you're offline" signal for your UI.
 
-It is a safety net, not a measurement, and it has one consequence you must know about. Under it, the
-device's status is the socket's status, so `isOnline === false` whenever the socket dies **for its own
-reasons** — a server close, an expired token, a health-check timeout — on a perfectly good network.
-Every "you're offline" rule on this page is written for a real reporter; under the stand-in, that rule
-fires for a dead socket too.
-
-The stand-in also reports nothing until the socket has been up once, so a client that has never
-connected still answers `undefined`.
-
-Installing a real reporter is what makes the network signal independent of the socket, which is the
-entire point of having two. On React Native that means the snippet below.
+`client.networkConnection` is the `NetworkMonitor` of `@stream-io/ws`, the same object the WebSocket
+reads. Only a reporter, or your own `setStatus` call, writes it: the socket never does, so the two
+facts stay independent.
 
 ### React Native
 
@@ -123,9 +117,10 @@ This is also the supported replacement for the old trick of synthesizing a DOM e
   (`navigator.onLine`), after an await if it does not (`NetInfo.fetch()`) — and again on every change.
 - It returns a function that removes the listener. The SDK calls it when the reporter is replaced and
   on teardown.
-- Installing the same function reference twice is a no-op, so re-applying configuration will not churn
-  a native listener.
-- If it throws, the status stays unknown and the SDK logs a warning rather than failing to construct.
+- Re-applying configuration with the same function reference does not reinstall it, so it will not
+  churn a native listener.
+- What a replaced reporter reports late is dropped, so a slow first reading cannot overwrite its
+  replacement's.
 
 ## Reading it
 
@@ -149,7 +144,7 @@ step.
 ### `undefined` means unknown, and you must handle it
 
 `isOnline` has **three** states, not two. `undefined` means nobody has told us yet: the reporter has
-not reported, or the stand-in is in use and the socket has never been up.
+not reported, or the host has none.
 
 ```ts
 if (client.networkConnection.isOnline === false) {
@@ -168,6 +163,28 @@ because nothing downstream can tell it apart from a real reading.
 **Never gate a request on it.** Network status is an accelerator, not a precondition: it lets the SDK
 notice a drop sooner than its own 35-second connection check would. Everything works with the status
 unknown, and nothing in the SDK requires it.
+
+The WebSocket follows the same rule. "Offline" on a live connection has that connection asked; only
+when it does not answer is it taken down, and the redial then waits for the network to return. An
+"offline" that arrives while the socket is already down, or before it ever connected, holds nothing
+back: a wrong report cannot keep the client from connecting.
+
+### The app coming back to the foreground
+
+The same object reports foreground returns, which the WebSocket uses to check a connection that went
+quiet while the app was away. A browser reports them by itself (`visibilitychange`, `pageshow`).
+Elsewhere, install a reporter or say so directly:
+
+```ts
+client.networkConnection.setForegroundReporter((onForeground) => {
+  const subscription = AppState.addEventListener('change', (state) => {
+    if (state === 'active') onForeground();
+  });
+  return () => subscription.remove();
+});
+
+client.networkConnection.notifyForeground();
+```
 
 ## The WebSocket
 
@@ -199,9 +216,8 @@ it; `client.connectionIdManager.connectionId` is there if you do.
 With `enableWSFallback` on, a WebSocket that fails to connect with a network error — reported once
 `connectTimeoutMs` runs out — makes the client switch to HTTP long-polling against `/api/v2/longpoll`.
 It dispatches `connection.fallback_activated` with `mode: 'longpoll'` and stays on long-poll for the
-rest of the client's life, `disconnectUser()` included. The switch is skipped when a network reporter
-says the device is offline; the stand-in's "offline" does not count, since it only means the socket
-is down.
+rest of the client's life, `disconnectUser()` included. The switch is skipped when the device is
+reported offline.
 
 After the switch, **this same store describes the long-poll**: `client.wsConnection.isHealthy` and
 `state` report whether it is up, `connection.recovered` follows its reconnects, and

@@ -3547,7 +3547,6 @@ describe('Client WSFallback', () => {
 
 	it('should ignore fallback if a network reporter says the device is offline', async () => {
 		fakeLongPoll();
-		client.networkConnection.setStatusReporter(null);
 		client.networkConnection.setStatus(false);
 
 		await expect(client.connectUser({ id: 'amin' }, userToken)).rejects.toThrow(
@@ -3555,18 +3554,5 @@ describe('Client WSFallback', () => {
 		);
 
 		expect(client.wsConnection.fallback).toBeUndefined();
-	});
-
-	it('should fall back anyway when the offline reading only mirrors the WebSocket', async () => {
-		fakeLongPoll();
-		// the host default without a network API: its "offline" only means the socket is down
-		expect(client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter).toBe(
-			true,
-		);
-		client.networkConnection.state.partialNext({ isOnline: false });
-
-		await client.connectUser({ id: 'amin' }, userToken);
-
-		expect(client.wsConnection.fallback.state).toBe(WSFallbackConnectionState.Connected);
 	});
 });

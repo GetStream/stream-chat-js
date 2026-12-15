@@ -91,68 +91,15 @@ describe('client.wsConnection', () => {
   });
 
   describe('owning the network subscription', () => {
-    it('passes the device network to the monitor every socket reads', () => {
-      // One monitor for the client's lifetime, so a replaced socket holds no subscription of its
-      // own to outlive it.
-      client.networkConnection.setStatusReporter(null);
-      const heard: (boolean | undefined)[] = [];
-      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
-        heard.push(isOnline),
-      );
+    it('keeps the network monitor listening for as long as the client lives', () => {
+      // The monitor reads its reporter only while somebody is subscribed.
+      const stop = vi.fn();
+      const reporter = vi.fn(() => stop);
+      client.networkConnection.setStatusReporter(reporter);
+      expect(reporter).toHaveBeenCalledTimes(1);
 
-      client.wsConnection._setStatus({ isHealthy: true });
-      client.networkConnection.setStatus(false);
-      client.networkConnection.setStatus(true);
-      stop();
-
-      expect(heard).toEqual([false, true]);
-    });
-
-    it('does not pass on "offline" while the connection is down', () => {
-      // Only a live connection is checked against it: a socket that is down keeps dialling.
-      client.networkConnection.setStatusReporter(null);
-      const heard: (boolean | undefined)[] = [];
-      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
-        heard.push(isOnline),
-      );
-
-      client.networkConnection.setStatus(false);
-      stop();
-
-      expect(heard).toEqual([true]);
-    });
-
-    it('never passes on the "offline" of the default reporter, which only repeats the socket status', () => {
-      // A socket told it is offline holds its redial until told otherwise. Fed its own status, it
-      // would wait for itself.
-      expect(client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter).toBe(
-        true,
-      );
-      const heard: (boolean | undefined)[] = [];
-      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
-        heard.push(isOnline),
-      );
-
-      client.wsConnection._setStatus({ isHealthy: true });
-      client.wsConnection._setStatus({ isHealthy: false });
-      stop();
-
-      expect(client.networkConnection.isOnline).toBe(false);
-      expect(heard).toEqual([true]);
-    });
-
-    it('passes on a status set by hand while the default reporter is installed', () => {
-      // The documented path for a host with no listener to install.
-      const heard: (boolean | undefined)[] = [];
-      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
-        heard.push(isOnline),
-      );
-
-      client.wsConnection._setStatus({ isHealthy: true });
-      client.networkConnection.setStatus(false);
-      stop();
-
-      expect(heard).toEqual([true, false]);
+      client.wsConnection.unregisterSubscriptions();
+      expect(stop).toHaveBeenCalledTimes(1);
     });
 
     it('routes network status to the long-poll once switched to it', () => {
@@ -392,13 +339,11 @@ describe('client.wsConnection', () => {
     it('takes onlineStatusChanged, which React Native still calls directly', () => {
       // Deprecated, and must keep working for one major: `stream-chat-react-native` calls
       // `client.wsConnection.onlineStatusChanged({ type: … })` with a synthesized DOM event.
-      const { networkMonitor } = client.wsConnection;
-
       client.wsConnection.onlineStatusChanged({ type: 'offline' } as Event);
-      expect(networkMonitor.isOffline).toBe(true);
+      expect(client.networkConnection.isOffline).toBe(true);
 
       client.wsConnection.connection?.onlineStatusChanged({ type: 'online' } as Event);
-      expect(networkMonitor.isOnline).toBe(true);
+      expect(client.networkConnection.isOnline).toBe(true);
     });
   });
 

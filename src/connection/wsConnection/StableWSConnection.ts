@@ -160,7 +160,10 @@ export class StableWSConnection {
       baseUrl: client.wsBaseURL,
       clientId: client.clientId,
       logger,
-      network: this.wsConnection.networkMonitor,
+      network: client.networkConnection,
+      // An accelerator, never a precondition: only an "offline" that a live connection bore out
+      // holds the redial, so a wrong report cannot keep the client from connecting.
+      offline: 'hint',
       products,
       timing: {
         connectTimeoutMs: config.connectTimeoutMs,

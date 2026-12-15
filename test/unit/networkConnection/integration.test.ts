@@ -110,10 +110,9 @@ describe('network connection, end to end', () => {
         client: { networkConnection: { statusReporter: platform.reporter } },
       });
 
-      // No `registerSubscriptions()` here: the client's constructor already made the one reference,
-      // and `WithSubscriptions` is ref-counted — an extra register would take the count to two and
-      // leave the platform listener installed after a single unregister.
-      client.networkConnection.unregisterSubscriptions();
+      // The monitor listens while somebody is subscribed, and the client's WebSocket wrapper is
+      // the one subscriber.
+      client.wsConnection.unregisterSubscriptions();
 
       expect(platform.unsubscribe).toHaveBeenCalled();
     });
@@ -124,7 +123,7 @@ describe('network connection, end to end', () => {
       // No reporter at all here. This is the replacement for reaching into
       // `client.wsConnection.onlineStatusChanged` with a synthesized DOM event.
       const { client } = await clientWithSocket((configuring) =>
-        configuring.networkConnection.setStatusReporter(null),
+        configuring.networkConnection.setStatusReporter(undefined),
       );
       FakeWebSocket.answersPings = false;
 
@@ -139,39 +138,17 @@ describe('network connection, end to end', () => {
     });
   });
 
-  describe('with no reporter supplied, the socket-derived stand-in takes over', () => {
-    it('keeps the network unknown until the socket has been up once', () => {
-      const client = new StreamChat('api-key-e2e');
-
-      expect(client.networkConnection.isOnline).toBeUndefined();
-      expect(client.networkConnection.state.getLatestValue()).toEqual({
-        isOnline: undefined,
-        lastOnlineAt: null,
-        lastOfflineAt: null,
-      });
-    });
-
-    it('drops and recovers the socket exactly as it would without this feature', async () => {
+  describe('with no reporter supplied', () => {
+    it('leaves the network unknown, whatever the socket does', async () => {
       const { client, socket } = await clientWithSocket();
-      const published: (boolean | undefined)[] = [];
-      client.wsConnection.state.subscribeWithSelector(
-        ({ isHealthy }) => ({ isHealthy }),
-        ({ isHealthy }) => published.push(isHealthy),
-      );
-      published.length = 0;
+      expect(client.networkConnection.isOnline).toBeUndefined();
 
       socket.drop();
-      // The stand-in says "offline" now, which only repeats that the socket is down. Passed on to
-      // the socket it would hold the redial for an `online` that only this redial can bring.
-      expect(client.networkConnection.isOnline).toBe(false);
+      expect(client.networkConnection.isOnline).toBeUndefined();
       await vi.advanceTimersByTimeAsync(1_000);
 
-      // Every transition, as it happens. There is no delayed announcement to wait out any more: a UI
-      // that wants to sit on a drop debounces its own rendering.
-      expect(published).toEqual([false, true]);
       expect(client.wsConnection.isHealthy).toBe(true);
-      // The stand-in follows the socket once it has been up, which is all it can honestly say.
-      expect(client.networkConnection.isOnline).toBe(true);
+      expect(client.networkConnection.isOnline).toBeUndefined();
     });
 
     it('still notices a dead socket on its own connection check', async () => {
