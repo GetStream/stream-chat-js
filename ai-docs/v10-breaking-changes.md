@@ -107,6 +107,16 @@ The highest-impact changes. Most integrations need all of these.
 - **Migrate:** use Node 22+ (`engines.node` already requires it). A host with no global `WebSocket` must define one (`globalThis.WebSocket = WS`) before connecting. See also [WebSocket implementation and network status](#websocket-impl-network-status).
 - **Source:** `src/connection/wsConnection/StableWSConnection.ts:363`, `src/connection/wsConnection/types.ts:81`, `src/configuration/types.ts:190` (v10); `src/connection.ts:1,324` (v9)
 
+<a id="ws-package-exports"></a>
+
+### The socket package resolves through `exports` only
+
+**Kind:** behavior · **Impact:** low
+
+- **v9:** the socket was part of `stream-chat`: nothing else to resolve.
+- **v10:** the bundles import `@stream-io/ws/coordinator`, a subpath that exists only in that package's `exports` map. A resolver that ignores `exports` fails with "Unable to resolve module @stream-io/ws/coordinator".
+- **Migrate:** nothing on Node, modern bundlers or React Native 0.79+, where Metro reads `exports` by default. On an older React Native set `resolver.unstable_enablePackageExports = true` in `metro.config.js`. A TypeScript project that type-checks `node_modules` needs `moduleResolution` `bundler`, `node16` or `nodenext`.
+
 <a id="removed-dependencies"></a>
 
 ### Removed runtime dependencies
