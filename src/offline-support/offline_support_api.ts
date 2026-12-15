@@ -1108,6 +1108,9 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     if (type === 'notification.mark_unread') {
+      // A mark without a message moves no read position and leaves the count at 0; the DB has no
+      // column for its flag yet, so there is nothing to store.
+      if (event.soft_unread) return [];
       return this.handleRead({ event, execute });
     }
 

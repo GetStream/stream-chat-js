@@ -2289,9 +2289,13 @@ describe('ChannelManager', () => {
       paginator.setItems({ valueOrFactory: [], isFirstPage: true });
       useClientManager({ paginators: [paginator] }).registerSubscriptions();
 
-      seedUnread(channel, 1);
+      // a mark from a message always carries the read position and the count
       client.dispatchEvent(
-        markReadEvent(channel, { type: 'notification.mark_unread' as const }),
+        markReadEvent(channel, {
+          type: 'notification.mark_unread' as const,
+          last_read_at: convertDateToTimestamp(new Date(0)),
+          unread_messages: 1,
+        }),
       );
 
       await vi.waitFor(() => {
@@ -2357,7 +2361,7 @@ describe('ChannelManager', () => {
       });
     });
 
-    it('drops every channel the client marked read, not only the one the event names', async () => {
+    it('drops only the channel a per-channel mark read names, though its totals are 0', async () => {
       const named = makeChannel('messaging:310');
       const other = makeChannel('messaging:311');
       seedUnread(named);
@@ -2371,13 +2375,14 @@ describe('ChannelManager', () => {
       client.channelManager.insertPaginator({ paginator });
       client.channelManager.registerSubscriptions();
 
-      // `unread_channels: 0` makes the client zero every active channel, so both stop matching
+      // `markChannelsRead()` sends one of these per channel, with totals of a plain 0: not a mark
+      // all read, which names no channel
       client.dispatchEvent(markReadEvent(named, { unread_channels: 0 }));
 
       await vi.waitFor(() => {
-        expect(paginator.items).toHaveLength(0);
-        expect(paginator.offset).toBe(0);
+        expect(paginator.items?.map((c) => c.cid)).toEqual([other.cid]);
       });
+      expect(other.state.unreadCount).toBe(1);
     });
 
     it('drops channels a mark-all-read leaves read, though it names none', async () => {
@@ -2400,6 +2405,125 @@ describe('ChannelManager', () => {
       await vi.waitFor(() => {
         expect(paginator.items).toHaveLength(0);
         expect(paginator.offset).toBe(0);
+      });
+    });
+
+    describe('soft unread', () => {
+      const seedSoftUnread = (channel: Channel) => {
+        seedUnread(channel, 0);
+        channel.state.read = {
+          [client.userId as string]: {
+            ...channel.state.read[client.userId as string],
+            soft_unread: true,
+          },
+        };
+      };
+
+      const softMarkEvent = (channel: Channel) =>
+        markReadEvent(channel, {
+          type: 'notification.mark_unread' as const,
+          soft_unread: true,
+          unread_messages: 0,
+        });
+
+      it('puts a soft unread channel into an unread list', async () => {
+        const channel = makeChannel('messaging:320');
+        seedUnread(channel, 0);
+        client.channelManager.getOrCreateChannel(channel.cid, () => channel);
+        const paginator = new ChannelPaginator({ client, filters: { has_unread: true } });
+        paginator.setItems({ valueOrFactory: [], isFirstPage: true });
+        useClientManager({ paginators: [paginator] }).registerSubscriptions();
+
+        // no `last_read_at`: the server holds no read time for the user
+        client.dispatchEvent(softMarkEvent(channel));
+
+        await vi.waitFor(() => {
+          expect(paginator.items?.map((c) => c.cid)).toEqual([channel.cid]);
+        });
+      });
+
+      it('places it after the counted channels and before the read ones', async () => {
+        const counted = makeChannel('messaging:321');
+        const marked = makeChannel('messaging:322');
+        const read = makeChannel('messaging:323');
+        seedUnread(counted, 3);
+        seedUnread(marked, 0);
+        seedUnread(read, 0);
+        [counted, marked, read].forEach((channel) =>
+          client.channelManager.getOrCreateChannel(channel.cid, () => channel),
+        );
+        const paginator = new ChannelPaginator({
+          client,
+          sort: [{ field: 'has_unread', direction: -1 }],
+        });
+        // the marked channel starts last: the `cid` tiebreaker puts it before `read` otherwise
+        paginator.setItems({
+          valueOrFactory: [counted, read, marked],
+          isFirstPage: true,
+        });
+        useClientManager({ paginators: [paginator] }).registerSubscriptions();
+
+        client.dispatchEvent(softMarkEvent(marked));
+
+        await vi.waitFor(() => {
+          expect(paginator.items?.map((c) => c.cid)).toEqual([
+            counted.cid,
+            marked.cid,
+            read.cid,
+          ]);
+        });
+      });
+
+      it('drops it from an unread list on notification.soft_unread_cleared', async () => {
+        const channel = makeChannel('messaging:324');
+        seedSoftUnread(channel);
+        const { paginator } = loadedUnreadList(channel);
+
+        client.dispatchEvent({
+          channel_id: channel.id,
+          channel_type: channel.type,
+          cid: channel.cid,
+          created_at: convertDateToTimestamp(new Date()),
+          type: 'notification.soft_unread_cleared',
+          total_unread_count: 0,
+          unread_channels: 0,
+        });
+
+        await vi.waitFor(() => {
+          expect(paginator.items).toHaveLength(0);
+          expect(paginator.offset).toBe(0);
+        });
+        expect(channel.state.softUnread).toBe(false);
+      });
+
+      it('drops it from an unread list on mark all read, though its count was already 0', async () => {
+        const channel = makeChannel('messaging:325');
+        seedSoftUnread(channel);
+        client.channelManager.getOrCreateChannel(channel.cid, () => channel);
+        const paginator = new ChannelPaginator({ client, filters: { has_unread: true } });
+        paginator.setItems({ valueOrFactory: [channel], isFirstPage: true });
+        client.channelManager.insertPaginator({ paginator });
+        client.channelManager.registerSubscriptions();
+
+        client.dispatchEvent({
+          created_at: convertDateToTimestamp(new Date()),
+          type: 'notification.mark_read',
+          unread_channels: 0,
+          user: { id: client.userId as string },
+        });
+
+        await vi.waitFor(() => {
+          expect(paginator.items).toHaveLength(0);
+          expect(paginator.offset).toBe(0);
+        });
+      });
+
+      it('is in the default handler map', () => {
+        expect(
+          ChannelManager.getDefaultHandlers()['notification.soft_unread_cleared']?.map(
+            ({ id }) => id,
+          ),
+        ).toEqual(['ChannelManager:default-handler:read-state-changed']);
       });
     });
 

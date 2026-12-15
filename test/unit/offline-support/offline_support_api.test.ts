@@ -2294,6 +2294,22 @@ describe('OfflineSupportApi', () => {
           },
         );
 
+        it('skips a mark unread without a message, keeping the stored read position', async () => {
+          // A soft mark may leave `last_read_at` out; storing it would move `last_read` to the
+          // event's time.
+          const event = {
+            ...dummyEvent,
+            type: 'notification.mark_unread',
+            soft_unread: true,
+            unread_messages: 0,
+          } as Event;
+
+          const result = await offlineDb.handleEvent({ event });
+
+          expect(result).toEqual([]);
+          expect(offlineDb.handleRead).not.toHaveBeenCalled();
+        });
+
         it('passes execute=false correctly to delegated method', async () => {
           const event = { ...dummyEvent, type: 'reaction.new' } as Event;
           await offlineDb.handleEvent({ event, execute: false });
