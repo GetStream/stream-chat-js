@@ -1108,6 +1108,9 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     if (type === 'notification.mark_unread') {
+      // The DB stores channel reads only. A thread mark unread carries the thread's count and read
+      // time (and `thread_id` but no `thread`), which must not land on the channel's row.
+      if (event.thread_id) return [];
       // A mark without a message moves no read position and leaves the count at 0; the DB has no
       // column for its flag yet, so there is nothing to store.
       if (event.soft_unread) return [];

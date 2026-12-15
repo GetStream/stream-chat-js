@@ -2310,6 +2310,22 @@ describe('OfflineSupportApi', () => {
           expect(offlineDb.handleRead).not.toHaveBeenCalled();
         });
 
+        it('skips a thread mark unread, keeping the channel read row', async () => {
+          // The event carries the thread's unread count and read time, which belong to the thread.
+          const event = {
+            ...dummyEvent,
+            type: 'notification.mark_unread',
+            thread_id: 'parent-message-id',
+            unread_messages: 3,
+            last_read_at: 1_000_000_000,
+          } as unknown as Event;
+
+          const result = await offlineDb.handleEvent({ event });
+
+          expect(result).toEqual([]);
+          expect(offlineDb.handleRead).not.toHaveBeenCalled();
+        });
+
         it('passes execute=false correctly to delegated method', async () => {
           const event = { ...dummyEvent, type: 'reaction.new' } as Event;
           await offlineDb.handleEvent({ event, execute: false });
