@@ -1,13 +1,10 @@
-import {
-  CoordinatorSocket,
-  CoordinatorSocketError,
-  TokenManager as SocketTokenManager,
-} from '@stream-io/ws/coordinator';
+import { CoordinatorSocket, CoordinatorSocketError } from '@stream-io/ws/coordinator';
 import { chatLoggerSystem } from '../../logger';
 import { toWSConnectError } from './connectError';
 import type {
   CoordinatorSocketConfig,
   CoordinatorSocketState,
+  TokenSource,
 } from '@stream-io/ws/coordinator';
 import type { ConnectionOpen, Event as StreamEvent } from '../../types';
 import type { WSConnection } from './WSConnection';
@@ -17,29 +14,61 @@ import type { WSConnectionConfig } from './types';
 
 const logger = chatLoggerSystem.getLogger('connection');
 
+type SocketUser = Exclude<CoordinatorSocketConfig['user'], (...args: never[]) => unknown>;
+
+/** When a JWT says it expires, in milliseconds since the epoch. Undefined when it does not say. */
+const tokenExpiresAt = (token: string | undefined): number | undefined => {
+  const payload = token?.split('.')[1];
+  if (!payload) return undefined;
+  try {
+    const { exp } = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')));
+    return typeof exp === 'number' ? exp * 1000 : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 /**
- * The token source the socket reads, backed by the client's `TokenManager`, so the socket and the
- * HTTP requests hold one token: a refresh by either is seen by the other.
+ * The token source the socket reads: the client's `TokenManager` itself, so the socket and the HTTP
+ * requests hold one token and a refresh by either is used by the other.
  */
-const createSocketTokenManager = (tokenManager: TokenManager) => {
-  let lastToken: string | undefined;
+const createSocketTokenSource = (tokenManager: TokenManager): TokenSource => {
+  /** A load the socket gave up waiting for: the next ask starts another. */
+  let abandoned: Promise<string> | null = null;
 
-  return new SocketTokenManager(
-    async () => {
-      // A load in flight (the first one, or a request's refresh) is waited for, not repeated.
-      await tokenManager.tokenReady()?.catch(() => undefined);
+  /** Waits for a load in flight (the first one, or a request's refresh) instead of repeating it. */
+  const settled = async () => {
+    const loading = tokenManager.tokenReady();
+    if (loading && loading !== abandoned) await loading.catch(() => undefined);
+  };
 
-      // Somebody else has loaded another token since the socket last asked.
-      if (tokenManager.token && tokenManager.token !== lastToken) {
-        lastToken = tokenManager.token;
-        return lastToken;
-      }
-
-      lastToken = await tokenManager.loadToken();
-      return lastToken;
+  return {
+    get refreshable() {
+      return !tokenManager.isStatic();
     },
-    { refreshable: !tokenManager.isStatic() },
-  );
+    get token() {
+      return tokenManager.token || undefined;
+    },
+    isExpired: (now = Date.now()) => {
+      const expiresAt = tokenExpiresAt(tokenManager.token);
+      return expiresAt !== undefined && expiresAt <= now;
+    },
+    getToken: async () => {
+      await settled();
+      // No token after a load means the provider failed: ask it again.
+      return tokenManager.token || tokenManager.loadToken();
+    },
+    refresh: async (refused) => {
+      await settled();
+      const { token } = tokenManager;
+      // Somebody else has loaded another token since this one was refused.
+      if (token && token !== refused) return token;
+      return tokenManager.loadToken();
+    },
+    abandon: () => {
+      abandoned = tokenManager.tokenReady();
+    },
+  };
 };
 
 /**
@@ -181,7 +210,7 @@ export class StableWSConnection {
       throw Error('Property wsBaseURL is not set');
     }
 
-    const { products, user_details } = client._buildWSAuthPayload();
+    const { products } = client._buildWSAuthPayload();
     const socket = new CoordinatorSocket<StreamEvent>({
       apiKey: client.key,
       authType: client.getAuthType(),
@@ -195,12 +224,12 @@ export class StableWSConnection {
         healthCheckGraceMs: config.healthCheckGracePeriodMs,
         pingIntervalMs: config.pingIntervalMs,
       },
-      tokens: client.anonymous
-        ? undefined
-        : createSocketTokenManager(client.tokenManager),
+      tokens: client.anonymous ? undefined : createSocketTokenSource(client.tokenManager),
       urlParams: config.urlParams,
+      // Read at every dial: the client keeps its own user current (`user.updated`), and a redial
+      // with the details of the first connect would write the old ones back.
       // An augmented `CustomUserData` has no index signature, which the socket's `custom` asks for.
-      user: user_details as CoordinatorSocketConfig['user'],
+      user: () => client._buildWSAuthPayload().user_details as SocketUser,
       userAgent: client.getUserAgent(),
     });
 

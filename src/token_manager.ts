@@ -14,6 +14,8 @@ export class TokenManager {
   tokenProvider?: TokenOrProvider;
   user?: TokenManagerMinimalUser;
   private _isAnonymous = false;
+  /** Counts `loadToken()` calls, so only the latest one stores its token. */
+  private loads = 0;
   constructor() {
     this.loadTokenPromise = null;
 
@@ -99,6 +101,7 @@ export class TokenManager {
 
   // Fetches the token from the provider and stores it. A static token resolves as is.
   loadToken = () => {
+    const load = ++this.loads;
     // eslint-disable-next-line no-async-promise-executor
     this.loadTokenPromise = new Promise(async (resolve, reject) => {
       if (this.type === 'static') {
@@ -106,8 +109,9 @@ export class TokenManager {
       }
 
       if (this.tokenProvider && typeof this.tokenProvider !== 'string') {
+        let token: string;
         try {
-          this.token = await this.tokenProvider();
+          token = await this.tokenProvider();
         } catch (e) {
           logger
             .withExtraTags('loadToken')
@@ -116,7 +120,9 @@ export class TokenManager {
             new Error(`Call to tokenProvider failed with message: ${e}`, { cause: e }),
           );
         }
-        resolve(this.token);
+        // A load that a newer one has overtaken must not put back an older token.
+        if (load === this.loads) this.token = token;
+        resolve(token);
       }
     });
 

@@ -253,6 +253,26 @@ describe('connection', () => {
     });
   });
 
+  describe('the user details', () => {
+    it('are the current ones on a redial, not those of the first connect', async () => {
+      vi.useFakeTimers();
+      const { client, socket } = await connected();
+      client.dispatchEvent({
+        type: 'user.updated',
+        user: { id: 'amin', name: 'Bea' },
+      } as unknown as Event);
+
+      socket.drop();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(FakeWebSocket.last).not.toBe(socket);
+      expect(FakeWebSocket.last.authFrame.user_details).toMatchObject({
+        id: 'amin',
+        name: 'Bea',
+      });
+    });
+  });
+
   describe('a refused client', () => {
     // The API answers some handshake refusals (an invalid API key, for one) with a frame that has an
     // `error` and no `type`.
@@ -425,6 +445,82 @@ describe('connection', () => {
 
       expect(provider).toHaveBeenCalledTimes(2);
       expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
+    });
+
+    it('sends the token a request refreshed on an ordinary redial', async () => {
+      vi.useFakeTimers();
+      const fresh = tokenFor('amin', { iat: 2 });
+      const provider = vi
+        .fn()
+        .mockResolvedValueOnce(tokenFor('amin'))
+        .mockResolvedValue(fresh);
+      const { client, socket } = await connected(provider);
+
+      await client.tokenManager.loadToken();
+      socket.drop();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(FakeWebSocket.last).not.toBe(socket);
+      expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
+      expect(provider).toHaveBeenCalledTimes(2);
+    });
+
+    it('retries a refresh that fails once while the first connect is pending', async () => {
+      vi.useFakeTimers();
+      FakeWebSocket.install('open');
+      const fresh = tokenFor('amin', { iat: 2 });
+      const provider = vi
+        .fn()
+        .mockResolvedValueOnce(tokenFor('amin'))
+        .mockRejectedValueOnce(new Error('backend hiccup'))
+        .mockResolvedValue(fresh);
+      const client = newClient();
+      const connecting = client.connectUser(USER, provider);
+      await vi.advanceTimersByTimeAsync(0);
+
+      FakeWebSocket.behavior = 'accept';
+      FakeWebSocket.last.refuse(40, 401, 'token expired');
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await expect(connecting).resolves.toMatchObject({ type: 'connection.ok' });
+      expect(provider).toHaveBeenCalledTimes(3);
+      expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
+    });
+
+    it('asks the provider again after a refresh it never answered', async () => {
+      vi.useFakeTimers();
+      const fresh = tokenFor('amin', { iat: 2 });
+      const provider = vi
+        .fn()
+        .mockResolvedValueOnce(tokenFor('amin'))
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockResolvedValue(fresh);
+      const { client, socket } = await connected(provider);
+
+      socket.refuse(40, 401, 'token expired');
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(provider).toHaveBeenCalledTimes(3);
+      expect(FakeWebSocket.last.authFrame.token).toBe(fresh);
+      expect(client.wsConnection.isHealthy).toBe(true);
+    });
+
+    it('does not let a token load that was overtaken put back its older token', async () => {
+      let answerSlow: (token: string) => void = () => undefined;
+      const fresh = tokenFor('amin', { iat: 2 });
+      const provider = vi
+        .fn()
+        .mockResolvedValueOnce(tokenFor('amin'))
+        .mockReturnValueOnce(new Promise<string>((resolve) => (answerSlow = resolve)))
+        .mockResolvedValue(fresh);
+      const { client } = await connected(provider);
+
+      const slow = client.tokenManager.loadToken();
+      await client.tokenManager.loadToken();
+      answerSlow(tokenFor('amin', { iat: 1 }));
+      await slow;
+
+      expect(client.tokenManager.token).toBe(fresh);
     });
 
     it('gives up on an expired static token, which cannot be replaced', async () => {
