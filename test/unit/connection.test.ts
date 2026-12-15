@@ -239,9 +239,8 @@ describe('connection', () => {
 
   describe('a refused client', () => {
     // The API answers some handshake refusals (an invalid API key, for one) with a frame that has an
-    // `error` and no `type`. `@stream-io/ws` skips untyped frames, so the refusal goes unseen and
-    // the socket redials until the connect timeout. Drop `.fails` once the package reads it.
-    it.fails('stops at a refusal frame that carries no type', async () => {
+    // `error` and no `type`.
+    it('stops at a refusal frame that carries no type', async () => {
       vi.useFakeTimers();
       FakeWebSocket.install('open');
       const client = newClient();
@@ -338,6 +337,15 @@ describe('connection', () => {
       );
       expect(FakeWebSocket.instances).toHaveLength(0);
       expect(client.wsConnection.isHealthy).toBe(false);
+    });
+
+    it('still rejects a static token for another user before connecting', async () => {
+      const client = newClient();
+
+      await expect(client.connectUser(USER, tokenFor('somebody-else'))).rejects.toThrow(
+        'userToken does not have a user_id or is not matching with user.id',
+      );
+      expect(FakeWebSocket.instances).toHaveLength(0);
     });
 
     it('refreshes a token the server refused (code 40) and connects with the new one', async () => {
