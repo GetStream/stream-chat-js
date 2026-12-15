@@ -2068,11 +2068,23 @@ export class Channel extends ChannelApi {
     this._rewoundDuringQuery = null;
     if (this.pendingDisposal) return;
     runDetached(
-      followUp === 'reload' ? this.reload() : this.queryNewestPageWithoutWatch(),
+      followUp === 'reload'
+        ? this.reloadAfterRewind()
+        : this.queryNewestPageWithoutWatch(),
       {
         context: 'rewoundDuringQuery',
       },
     );
+  }
+
+  /**
+   * Reloads, then routes the channel through the lists again, since the reload may correct its
+   * unread count.
+   */
+  private async reloadAfterRewind() {
+    await this.reload();
+    if (this.pendingDisposal || this.supersededBy) return;
+    this.getClient().channelManager.ingestChannel(this);
   }
 
   /** Queries the newest page and places it without starting a watch. */
@@ -2842,22 +2854,17 @@ export class Channel extends ChannelApi {
               : (this._rewoundDuringQuery ?? 'queryNewestPage');
           break;
         }
-        if (event.type !== 'channel.rewound') {
-          // Non-watchers get no reload, as it would start a watch. The newest page is queried only
-          // when the rewind left no server-confirmed message loaded and the server still has one.
-          const emptiedHead = removedFromHead && !serverMessageLeft;
-          const serverHasMessages = event.channel?.last_message_at != null;
-          if (emptiedHead && serverHasMessages) {
-            runDetached(this.queryNewestPageWithoutWatch(), {
-              context: 'channelRewound',
-            });
-          }
-          break;
-        }
-        if (removedFromHead) {
-          // the newest loaded messages lost some, so the list may be short or empty
-          runDetached(this.reload(), { context: 'channelRewound' });
-        }
+        // backfill only when no server message is left loaded; a reload would watch, so
+        // non-watchers query instead
+        const emptiedHead = removedFromHead && !serverMessageLeft;
+        const serverHasMessages = event.channel?.last_message_at != null;
+        if (!emptiedHead || !serverHasMessages) break;
+        runDetached(
+          event.type === 'channel.rewound'
+            ? this.reloadAfterRewind()
+            : this.queryNewestPageWithoutWatch(),
+          { context: 'channelRewound' },
+        );
         break;
       }
       case 'member.added':

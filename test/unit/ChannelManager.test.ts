@@ -17,6 +17,7 @@ import {
 } from '../../src/ChannelManager';
 import { convertDateToTimestamp } from './test-utils/time';
 import { generateMsg } from './test-utils/generateMessage';
+import { generateChannel } from './test-utils/generateChannel';
 import { formatMessage } from '../../src/utils';
 
 describe('ChannelManager', () => {
@@ -2439,6 +2440,82 @@ describe('ChannelManager', () => {
         unread_messages: 0,
       } as any);
 
+      await vi.waitFor(() => {
+        expect(paginator.items).toHaveLength(0);
+      });
+    });
+
+    it("drops a watched channel once the reload after a rewind brings the server's count", async () => {
+      const channel = makeChannel('messaging:305');
+      const at = (minute: number) => new Date(Date.UTC(2020, 0, 1, 0, minute));
+      // a reload re-watches, and a watch waits for a live socket
+      client.wsConnection._setStatus({ isHealthy: true, connectionId: 'connection-id' });
+      channel.state.partialNext({ initialized: true });
+      channel.messagePaginator.ingestPage({
+        page: [
+          generateMsg({ id: 'hidden-1', cid: channel.cid, date: at(2) }),
+          generateMsg({ id: 'hidden-2', cid: channel.cid, date: at(3) }),
+        ].map((m) => formatMessage(m)),
+        isHead: true,
+        isTail: true,
+        setActive: true,
+      });
+      // a third hidden unread message was never loaded, so lowering leaves 1
+      channel.state.read = {
+        [client.userId as string]: {
+          last_read: convertDateToTimestamp(at(1)),
+          unread_messages: 3,
+          user: { id: client.userId as string },
+        },
+      };
+      const { paginator } = loadedUnreadList(channel);
+      let respond = () => {};
+      vi.spyOn(channel, 'getOrCreate').mockReturnValue(
+        new Promise((resolve) => {
+          respond = () =>
+            resolve(
+              generateChannel({
+                channel: { id: channel.id, type: channel.type },
+                messages: [generateMsg({ id: 'target', cid: channel.cid, date: at(1) })],
+                read: [
+                  {
+                    last_read: convertDateToTimestamp(at(1)),
+                    unread_messages: 0,
+                    user: { id: client.userId as string },
+                  },
+                ],
+              }) as never,
+            );
+        }) as never,
+      );
+
+      client.dispatchEvent({
+        channel_id: channel.id,
+        channel_type: channel.type,
+        channel: { last_message_at: convertDateToTimestamp(at(1)) },
+        cid: channel.cid,
+        created_at: convertDateToTimestamp(new Date()),
+        hidden_ranges: [
+          {
+            from: convertDateToTimestamp(at(1)),
+            from_inclusive: false,
+            to: convertDateToTimestamp(at(5)),
+          },
+        ],
+        rewind: {
+          created_at: convertDateToTimestamp(at(5)),
+          hidden_count_at_rewind: 3,
+          id: 'rewind-id',
+          inclusive: false,
+          message_id: 'target',
+        },
+        type: 'channel.rewound',
+      } as any);
+
+      expect(channel.state.read[client.userId as string].unread_messages).toBe(1);
+      expect(paginator.items?.map((c) => c.cid)).toEqual([channel.cid]);
+
+      respond();
       await vi.waitFor(() => {
         expect(paginator.items).toHaveLength(0);
       });

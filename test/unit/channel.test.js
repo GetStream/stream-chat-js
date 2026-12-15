@@ -2362,11 +2362,9 @@ describe('Channel _handleChannelEvent', function () {
 			vi.restoreAllMocks();
 		});
 
-		it('removes the hidden messages at once, then reloads the newest page', async () => {
+		it('removes the hidden messages without a request while the newest page keeps one from the server', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
-			const getOrCreate = vi
-				.spyOn(channel, 'getOrCreate')
-				.mockResolvedValue(reloadResponse([msg('m0', 0), msg('m1', 1), msg('m2', 2)]));
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
 
 			channel._handleChannelEvent(rewoundEvent());
 
@@ -2375,8 +2373,62 @@ describe('Channel _handleChannelEvent', function () {
 			expect(channel.messagePaginator.latestMessageAt).toBe(
 				convertDateToTimestamp(at(2)),
 			);
+			expect(getOrCreate).not.toHaveBeenCalled();
+		});
+
+		it('reloads the newest page when the rewind hid every server message of it', async () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			const getOrCreate = vi
+				.spyOn(channel, 'getOrCreate')
+				.mockResolvedValue(reloadResponse([msg('m1', 1), msg('m2', 2)]));
+
+			channel._handleChannelEvent(rewoundEvent());
+
+			expect(ids()).toEqual([]);
 			expect(getOrCreate).toHaveBeenCalledTimes(1);
-			await vi.waitFor(() => expect(ids()).toEqual(['m0', 'm1', 'm2']));
+			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
+		});
+
+		it('does not reload when the server has no message left', () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			const getOrCreate = vi.spyOn(channel, 'getOrCreate');
+
+			channel._handleChannelEvent(rewoundEvent({ channel: { last_message_at: null } }));
+
+			expect(ids()).toEqual([]);
+			expect(getOrCreate).not.toHaveBeenCalled();
+		});
+
+		it('routes the channel through the lists again once the reload settles', async () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			let respond = () => {};
+			vi.spyOn(channel, 'getOrCreate').mockReturnValue(
+				new Promise((resolve) => {
+					respond = () => resolve(reloadResponse([msg('m1', 1), msg('m2', 2)]));
+				}),
+			);
+			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
+
+			channel._handleChannelEvent(rewoundEvent());
+			expect(ingestChannel).not.toHaveBeenCalled();
+
+			respond();
+			await vi.waitFor(() => expect(ingestChannel).toHaveBeenCalledWith(channel));
+			expect(ids()).toEqual(['m1', 'm2']);
+		});
+
+		it('does not route the channel again when the reload fails', async () => {
+			seedLatestWindow(channel, [msg('m3', 3), msg('m4', 4)]);
+			const getOrCreate = vi
+				.spyOn(channel, 'getOrCreate')
+				.mockRejectedValue(new Error('offline'));
+			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
+
+			channel._handleChannelEvent(rewoundEvent());
+			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalled());
+			await new Promise((resolve) => setTimeout(resolve, 0));
+
+			expect(ingestChannel).not.toHaveBeenCalled();
 		});
 
 		it('does not reload when the rewind hid none of the newest loaded messages', () => {
@@ -2468,8 +2520,10 @@ describe('Channel _handleChannelEvent', function () {
 			resolvers[0](reloadResponse([msg('m1', 1), msg('m2', 2), msg('m3', 3)]));
 			await watching;
 			await vi.waitFor(() => expect(getOrCreate).toHaveBeenCalledTimes(2));
+			const ingestChannel = vi.spyOn(client.channelManager, 'ingestChannel');
 			resolvers[1](reloadResponse([msg('m1', 1), msg('m2', 2)]));
 			await vi.waitFor(() => expect(ids()).toEqual(['m1', 'm2']));
+			await vi.waitFor(() => expect(ingestChannel).toHaveBeenCalledWith(channel));
 		});
 
 		it('reloads after any query of the channel that was in flight, such as loading older messages', async () => {
