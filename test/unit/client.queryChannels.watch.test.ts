@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { markSocketDown, markSocketUp } from './test-utils/socket';
 import { ChannelWatchStatus, StreamChat } from '../../src';
-import { StableWSConnection } from '../../src/connection';
+import { WSConnection } from '../../src/connection';
 import { generateChannel } from './test-utils/generateChannel';
 import { getClientWithUser } from './test-utils/getClient';
 
@@ -16,17 +16,14 @@ describe('client.queryChannels and the WebSocket', () => {
 
   /** A socket that has dropped: the id is invalidated and a fresh deferred armed for the reconnect. */
   const socketDown = () => {
-    const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-    client.wsConnection.connection = socket;
+    const socket = client.wsConnection;
     markSocketUp(socket);
     markSocketDown(socket);
   };
 
   /** A socket that was closed deliberately, so nothing is coming. */
   const noSocketInFlight = () => {
-    const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-    socket.isDisconnected = true;
-    client.wsConnection.connection = socket;
+    void client.wsConnection.disconnect();
     client.connectionIdManager.reset();
   };
 
@@ -232,8 +229,7 @@ describe('client.queryChannels and the WebSocket', () => {
 
       const reload = vi.spyOn(channel, 'reload').mockResolvedValue(undefined);
       client.connectionRecovery.registerSubscriptions();
-      const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-      client.wsConnection.connection = socket;
+      const socket = client.wsConnection;
       markSocketUp(socket);
       markSocketDown(socket);
       client.connectionIdManager.resolveConnectionId('back');

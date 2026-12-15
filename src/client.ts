@@ -570,7 +570,7 @@ export class StreamChat extends ChatApi {
           this.disconnectUser();
         } else if (!isWSFailure(err as APIError)) {
           // A terminal failure (rejected token, bad API key) will not fix itself: close the socket
-          // so `StableWSConnection` stops retrying.
+          // so the socket stops retrying.
           this.closeConnection();
         }
       }
@@ -1469,7 +1469,7 @@ export class StreamChat extends ChatApi {
   /**
    * Settles the connect promises after a successful reconnect, so a held `wsPromise` /
    * `setUserPromise` stops resolving against a superseded (possibly rejected) attempt. Called by
-   * `StableWSConnection` when the socket redials and `WSConnectionFallback.connect(true)`. Recovery itself
+   * `WSConnection` when the socket redials and `WSConnectionFallback.connect(true)`. Recovery itself
    * belongs to {@link ConnectionRecoveryManager}.
    *
    * @internal

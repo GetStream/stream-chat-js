@@ -1,5 +1,3 @@
-import type { StableWSConnection } from '../../connection';
-
 export type WSConnectionState = {
   /** Whether the WebSocket, or the long-poll after an `enableWSFallback` switch, is up. */
   isHealthy: boolean;
@@ -38,9 +36,4 @@ export type WSConnectionConfig = {
   offlineNotificationDisplayDelayMs: number;
   /** Extra query parameters appended to the WebSocket URL. */
   urlParams: URLSearchParams | undefined;
-  /**
-   * A pre-built socket to use instead of constructing one (honoured only when `client.node` is true).
-   * `client.config.reset()` clears it, so the next `connect()` opens a live WebSocket.
-   */
-  connection: StableWSConnection | undefined;
 };

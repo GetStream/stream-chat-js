@@ -9,7 +9,7 @@ import sinon from 'sinon';
 import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse';
 
 import { Channel, ChannelState, ChannelWatchStatus, StreamChat } from '../../src';
-import { StableWSConnection } from '../../src/connection';
+import { WSConnection } from '../../src/connection';
 import {
 	DEFAULT_QUERY_CHANNEL_MESSAGE_LIST_PAGE_SIZE,
 	DEFAULT_QUERY_CHANNELS_MS_BETWEEN_RETRIES,
@@ -446,8 +446,7 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 
 	/** A socket that dropped: the id is invalidated and a fresh deferred armed for the reconnect. */
 	const socketDown = () => {
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
+		const socket = client.wsConnection;
 		markSocketUp(socket);
 		markSocketDown(socket);
 		return socket;
@@ -456,7 +455,6 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	it('rejects at once when nothing is being opened, rather than waiting', async () => {
 		// No socket, and none being opened, so no amount of waiting would produce an id. The error says
 		// what to do about it instead.
-		client.wsConnection.connection = null;
 		client.connectionIdManager.reset();
 
 		await expect(channel.watch()).rejects.toThrow(/No connection id is available/);
@@ -508,9 +506,7 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	it('rejects at once after a deliberate closeConnection', async () => {
 		// The mobile backgrounding path. The absence of a socket is intentional there, so opening a
 		// channel must fail immediately rather than wait for a reconnect that is not coming.
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		socket.isDisconnected = true;
-		client.wsConnection.connection = socket;
+		await client.wsConnection.disconnect();
 		client.connectionIdManager.reset();
 
 		await expect(channel.watch()).rejects.toThrow(/No connection id is available/);
@@ -662,8 +658,8 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	it('is demoted when the WS connection reports itself unhealthy', async () => {
 		await channel.watch();
 		const sweep = vi.spyOn(client.channelManager, 'markChannelsWatchInterrupted');
-		const connection = new StableWSConnection({ wsConnection: client.wsConnection });
-		connection.isHealthy = true;
+		const connection = client.wsConnection;
+		markSocketUp(connection);
 
 		markSocketDown(connection);
 

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StreamChat } from '../../../src';
-import { StableWSConnection } from '../../../src/connection';
+import { WSConnection } from '../../../src/connection';
 import { FakeWebSocket, tokenFor } from '../test-utils/FakeWebSocket';
 import { markSocketDown, markSocketUp } from '../test-utils/socket';
 import type { NetworkStatusReporter } from '../../../src';
@@ -26,8 +26,7 @@ const clientWithSocket = () => {
   const source = fakeReporter();
   client.networkConnection.setStatusReporter(source.reporter);
 
-  const connection = new StableWSConnection({ wsConnection: client.wsConnection });
-  client.wsConnection.connection = connection;
+  const connection = client.wsConnection;
 
   return { client, connection, source };
 };
@@ -39,7 +38,7 @@ describe('socket ↔ network wiring', () => {
       vi.stubGlobal('window', { addEventListener, removeEventListener: vi.fn() });
 
       const client = new StreamChat('api-key');
-      new StableWSConnection({ wsConnection: client.wsConnection });
+      client.wsConnection;
 
       const networkListeners = addEventListener.mock.calls.filter(([type]) =>
         ['online', 'offline'].includes(type as string),
@@ -150,22 +149,11 @@ describe('socket ↔ network wiring', () => {
       // Only a reporter, or the app, says what the device's network is.
       expect(client.networkConnection.isOnline).toBe(false);
     });
-
-    it('still works through the deprecated DOM-shaped entry point React Native calls', async () => {
-      const { client } = await connectedClient();
-      FakeWebSocket.answersPings = false;
-      const connection = client.wsConnection.connection as StableWSConnection;
-
-      connection.onlineStatusChanged({ type: 'offline' } as Event);
-      await vi.advanceTimersByTimeAsync(3_000);
-
-      expect(connection.isHealthy).toBe(false);
-    });
   });
 
   describe('publishing into client.wsConnection.state', () => {
     let client: StreamChat;
-    let connection: StableWSConnection;
+    let connection: WSConnection;
 
     beforeEach(() => {
       ({ client, connection } = clientWithSocket());
@@ -191,7 +179,7 @@ describe('socket ↔ network wiring', () => {
       const onEvent = vi.fn();
       client.on('connection.changed', onEvent);
 
-      await client.wsConnection.connection?.disconnect(0);
+      await client.wsConnection.disconnect(0);
 
       expect(client.wsConnection.state.getLatestValue().isHealthy).toBe(false);
       expect(client.wsConnection.state.getLatestValue().lastUnhealthyAt).toBeInstanceOf(

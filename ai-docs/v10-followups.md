@@ -204,7 +204,7 @@ Ordered by severity. The breaking dead-code removals and leftover decisions are 
 
 ### Also pre-release: breaking removals and leftover decisions in section 3
 
-These are full items in [Dead code and leftovers](#dead-code); listed here so the pre-release set is complete: [preventThreadCleanup](#dc-prevent-thread-cleanup), [skipHydration](#dc-skip-hydration), [Moderation.unmuteUser](#dc-unmute-user), [setMarkAsReadThrottleOptions](#dc-throttle-options), [PaginatorPlugin](#dc-paginator-plugin), [EntityStore.isHeld](#dc-is-held), [MessageReceiptsTracker event methods](#dc-receipts-tracker), [unused v10 root exports](#dc-root-exports), [ChatLoggerScope](#dc-logger-scopes), [CustomCommandData](#keep-custom-command-data), [deprecated client aliases](#lo-client-aliases), [Thread.markAsRead](#lo-thread-mark-as-read), [Thread `*Locally` methods](#lo-thread-locally), [composer deprecations](#lo-composer-deprecations), [onlineStatusChanged shims](#lo-online-status), [types that restate generated types](#lo-restated-types), [@internal exports used downstream](#lo-internal-exports).
+These are full items in [Dead code and leftovers](#dead-code); listed here so the pre-release set is complete: [preventThreadCleanup](#dc-prevent-thread-cleanup), [skipHydration](#dc-skip-hydration), [Moderation.unmuteUser](#dc-unmute-user), [setMarkAsReadThrottleOptions](#dc-throttle-options), [PaginatorPlugin](#dc-paginator-plugin), [EntityStore.isHeld](#dc-is-held), [MessageReceiptsTracker event methods](#dc-receipts-tracker), [unused v10 root exports](#dc-root-exports), [ChatLoggerScope](#dc-logger-scopes), [CustomCommandData](#keep-custom-command-data), [deprecated client aliases](#lo-client-aliases), [Thread.markAsRead](#lo-thread-mark-as-read), [Thread `*Locally` methods](#lo-thread-locally), [composer deprecations](#lo-composer-deprecations), [types that restate generated types](#lo-restated-types), [@internal exports used downstream](#lo-internal-exports).
 
 ---
 
@@ -493,14 +493,14 @@ These are full items in [Dead code and leftovers](#dead-code); listed here so th
 
 <a id="dts-ambient-types"></a>
 
-#### Shipped `.d.ts` needs `NodeJS` and DOM ambient types
+#### Shipped `.d.ts` needs DOM ambient types
 
 `bug` · confidence: high · pre-release: no · packaging / types
 
-- **Where:** `src/connection/wsConnection/StableWSConnection.ts:60, 66` (`NodeJS.Timeout` fields), `:14-20, 286, 611, 725` (`CloseEvent`, `ErrorEvent` in public signatures); `dist/types/messageComposer/attachmentManager.d.ts`, `dist/types/messageComposer/fileUtils.d.ts` (`FileList`)
-- **What:** v10 dropped every `@types/*` runtime dependency (v9 got `@types/node` via `@types/ws`), but the declarations still name `NodeJS` and DOM-only types.
-- **Evidence / scenario:** Browser or RN project with `skipLibCheck: false` and no `@types/node`: TS2503 `Cannot find namespace 'NodeJS'` in `StableWSConnection.d.ts` (2x). Node-only project (`lib: ["es2022"]`, `types: ["node"]`): TS2304 on `CloseEvent` / `ErrorEvent`, plus TS2304 `FileList` twice (`FileList` failed the same way in v9). Verified with TS 5.5.4 to 6.0.3. Only `skipLibCheck: false` projects see it.
-- **Suggested change:** Type timers as `ReturnType<typeof setTimeout>`; replace DOM types in public signatures with narrow structural types (`{ code?: number; reason?: string }`, a `FileList`-free union) or make those handlers private / `@internal`. Non-breaking, so 10.0.x is fine.
+- **Where:** `dist/types/messageComposer/attachmentManager.d.ts`, `dist/types/messageComposer/fileUtils.d.ts` (`FileList`)
+- **What:** the declarations name a DOM-only type. The `NodeJS.Timeout`, `CloseEvent` and `ErrorEvent` part of this item went away with `StableWSConnection`.
+- **Evidence / scenario:** Node-only project (`lib: ["es2022"]`, `types: ["node"]`) with `skipLibCheck: false`: TS2304 `FileList` twice (it failed the same way in v9).
+- **Suggested change:** replace `FileList` in public signatures with a narrow structural type. Non-breaking.
 
 ### Downstream SDKs (found while auditing; fix in those repos)
 
@@ -745,16 +745,6 @@ Unused in `src` and not used downstream. Most are v10-only. The ones marked "v9 
 - **Where:** `src/messageComposer/attachmentManager.ts:144-156` (`fileUploadFilter` getter/setter), `:566` (`fileToLocalUploadAttachment`), `:811` (`// todo: remove with the next major release`), `:187-189` (`hasCustomDoUploadRequest`); `src/messageComposer/textComposer.ts:331-356` (`upsertMentionedUser`, `getMentionedUser`, `removeMentionedUser`); `src/messageComposer/middleware/textComposer/types.ts:123` (`TextComposerState.mentionedUsers`); `src/messageComposer/types.ts:112` (`LocalImageAttachmentUploadMetadata.previewUri`)
 - **What:** v9-era deprecations kept in the v10 major. `hasCustomDoUploadRequest` has no reader since `customCdn` replaced the custom-upload waiver and invites the v9 reading "custom fn = custom storage" (React mentions it only in an example comment). `previewUri` is widely used downstream; `fileToLocalUploadAttachment` and `upsertMentionedUser` are used downstream (see [keep](#keep-downstream)). The deprecated `fileUploadFilter` getter is still read by the upload path (`:811`), so removing it removes the `config.fileUploadFilter` filter feature, not dead code.
 - **Suggested change:** Decide per member: remove the unused `getMentionedUser`, `removeMentionedUser` and `hasCustomDoUploadRequest` (or deprecate it toward `usesStreamStorage`) now; remove `fileUploadFilter` only together with the `:811` filter path (filtering moves to middleware); re-target the TODOs on the used ones to v11 explicitly.
-
-<a id="lo-online-status"></a>
-
-#### `onlineStatusChanged` shims
-
-`leftover` · confidence: low · pre-release: yes · connection
-
-- **Where:** `src/connection/wsConnection/StableWSConnection.ts:502-530`, `src/connection/wsConnection/WSConnection.ts:339-345`
-- **What:** `@deprecated` shims for the v9 window-listener path; network status flows through `client.networkConnection`. The JSDoc (`WSConnection.ts:339-341`, `StableWSConnection.ts:511`) says React Native still calls it, but RN V10 has no call left (it moved to a `statusReporter`).
-- **Suggested change:** Remove both shims, or at least fix the JSDoc.
 
 <a id="lo-next-major-notes"></a>
 

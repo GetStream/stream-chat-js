@@ -82,7 +82,7 @@ describe('StreamChat construction', () => {
       // is what lets a consumer subscribe to `wsConnection.state` before `connectUser` resolves. The
       // transport underneath is what does not exist yet.
       expect(client.wsConnection).to.not.be.null;
-      expect(client.wsConnection.connection).to.be.null;
+      expect(client.wsConnection.socket).to.be.undefined;
       expect(client.wsConnection.isHealthy).to.equal(false);
       expect(client.wsPromise).to.be.null;
       expect(client.setUserPromise).to.be.null;

@@ -12,7 +12,7 @@ const logger = chatLoggerSystem.getLogger('connection');
  * in `api-client.ts`), so such requests wait for the handshake. The ID lives only here, so a
  * replaced socket cannot leave a stale copy behind.
  *
- * Driven by {@link StableWSConnection}, or by `WSConnectionFallback` after a fallback switch.
+ * Driven by `WSConnection`, or by `WSConnectionFallback` after a fallback switch.
  */
 export class ConnectionIdManager {
   connectionId?: string;

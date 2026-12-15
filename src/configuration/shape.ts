@@ -468,12 +468,6 @@ const NETWORK_CONNECTION_FIELDS: Record<'statusReporter', ConfigNode> = {
 };
 
 const WS_CONNECTION_FIELDS: Record<keyof WSConnectionConfig, ConfigNode> = {
-  connection: {
-    description:
-      'A pre-built `StableWSConnection` to use instead of constructing one. A test seam; `client.config.reset()` discards it and the next connect builds a real socket.',
-    kind: 'value',
-    type: 'object',
-  },
   connectTimeoutMs: {
     description:
       "How long `connect()` waits for the server's hello before giving up. The default of 15s allows between two and three attempts of the underlying retry.",

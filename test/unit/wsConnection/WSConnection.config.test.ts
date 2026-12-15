@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StreamChat } from '../../../src/client';
 import { chatLoggerSystem } from '../../../src/logger';
-import { StableWSConnection } from '../../../src/connection';
+import { WSConnection } from '../../../src/connection';
 import { DEFAULT_WS_CONNECTION_CONFIG } from '../../../src/connection';
 import { FakeWebSocket, tokenFor } from '../test-utils/FakeWebSocket';
 import { markSocketDown, markSocketUp } from '../test-utils/socket';
@@ -35,9 +35,8 @@ describe('client.wsConnection configuration', () => {
         healthCheckGracePeriodMs: 10_000,
         offlineNotificationDisplayDelayMs: 5_000,
         urlParams: undefined,
-        connection: undefined,
       });
-      expect(Object.keys(client.wsConnection.config)).toHaveLength(7);
+      expect(Object.keys(client.wsConnection.config)).toHaveLength(6);
     });
   });
 
@@ -120,7 +119,6 @@ describe('client.wsConnection configuration', () => {
       // constructor is not here: `@stream-io/ws` opens the global one.
       expect(Object.keys(client.wsConnection.config).sort()).toEqual([
         'connectTimeoutMs',
-        'connection',
         'enableWSFallback',
         'healthCheckGracePeriodMs',
         'offlineNotificationDisplayDelayMs',
@@ -223,7 +221,7 @@ describe('client.wsConnection configuration', () => {
       // debounce by the same amount; the status itself is published the moment it changes.
       vi.useFakeTimers();
       try {
-        const socket = new StableWSConnection({ wsConnection: client.wsConnection });
+        const socket = client.wsConnection;
         markSocketUp(socket);
         const dispatch = vi.spyOn(client, 'dispatchEvent');
 

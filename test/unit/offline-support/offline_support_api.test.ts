@@ -15,7 +15,7 @@ import {
   OfflineError,
   PendingTask,
   ReadStateResponse,
-  StableWSConnection,
+  WSConnection,
 } from '../../../src';
 import { chatLoggerSystem } from '../../../src/logger';
 import { QUEUEABLE_OPERATIONS } from '../../../src/offline-support/queueableOperations';
@@ -2553,7 +2553,7 @@ describe('OfflineSupportApi', () => {
           shouldSkipSpy = vi.spyOn(offlineDb as any, 'shouldSkipQueueingTask');
           addPendingTaskSpy = vi.spyOn(offlineDb, 'addPendingTask');
           handleAddPendingTaskSpy = vi.spyOn(offlineDb, 'handleAddPendingTask');
-          client.wsConnection = { isHealthy: true } as StableWSConnection;
+          client.wsConnection = { isHealthy: true } as WSConnection;
         });
 
         afterEach(() => {
@@ -2571,7 +2571,7 @@ describe('OfflineSupportApi', () => {
         });
 
         it('should add the task as pending immediately and not try to execute if we are offline', async () => {
-          client.wsConnection = { isHealthy: false } as StableWSConnection;
+          client.wsConnection = { isHealthy: false } as WSConnection;
           const addPendingTaskSpy = vi.spyOn(offlineDb, 'addPendingTask');
 
           let result;
@@ -2843,7 +2843,7 @@ describe('OfflineSupportApi', () => {
         });
 
         it('queues the edit on its own when the message has no pending send-message task', async () => {
-          client.wsConnection = { isHealthy: false } as StableWSConnection;
+          client.wsConnection = { isHealthy: false } as WSConnection;
           const task = generatePendingTask(
             'update-message',
             1,
@@ -2911,7 +2911,7 @@ describe('OfflineSupportApi', () => {
         // full edit's default request queues the task, and `client.updateMessage` is only the wire.
         it('folds an edit made through messageOperations.update into the queued send-message task', async () => {
           client.setOfflineDBApi(offlineDb);
-          client.wsConnection = { isHealthy: false } as StableWSConnection;
+          client.wsConnection = { isHealthy: false } as WSConnection;
           // The wire call, stubbed so neither the queued attempt nor the direct fallback reaches the
           // network.
           vi.spyOn(client, 'updateMessage').mockRejectedValue(new Error('offline'));
@@ -3319,7 +3319,7 @@ describe('OfflineDBSyncManager', () => {
     });
 
     it('calls sync and sets sync status if already connected', async () => {
-      client.wsConnection = { isHealthy: true } as StableWSConnection;
+      client.wsConnection = { isHealthy: true } as WSConnection;
 
       await syncManager.init();
 

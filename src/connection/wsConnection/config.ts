@@ -8,7 +8,6 @@ export const DEFAULT_WS_CONNECTION_CONFIG: WSConnectionConfig = deepFreezeConfig
   healthCheckGracePeriodMs: 10 * 1000,
   offlineNotificationDisplayDelayMs: 5 * 1000,
   urlParams: undefined,
-  connection: undefined,
 });
 
 /**

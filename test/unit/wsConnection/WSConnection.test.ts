@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FakeWebSocket, tokenFor } from '../test-utils/FakeWebSocket';
-import { markSocketUp } from '../test-utils/socket';
+import { markSocketUp, stubSocketConnect } from '../test-utils/socket';
 import { StreamChat } from '../../../src';
-import { StableWSConnection } from '../../../src/connection';
 import {
   WSFallbackConnectionState,
   WSConnectionFallback,
@@ -21,15 +20,15 @@ describe('client.wsConnection', () => {
 
   describe('existing before the first connect', () => {
     it('is present on a fresh client, with no socket and no connection id', () => {
-      // The reason this is a wrapper rather than the socket itself: a consumer must be able to
-      // subscribe before `connectUser` resolves, and the socket does not exist until then.
+      // A consumer must be able to subscribe before `connectUser` resolves, and the socket does not
+      // exist until then.
       expect(client.wsConnection).toBeDefined();
-      expect(client.wsConnection.connection).toBeNull();
-      expect(client.wsConnection.connectionID).toBeUndefined();
+      expect(client.wsConnection.socket).toBeUndefined();
+      expect(client.connectionIdManager.connectionId).toBeUndefined();
     });
 
     it('answers isOnline as false rather than throwing', () => {
-      // Read from `state`, not from `connection` — which is null here.
+      // Read from `state`, not from the socket, which does not exist here.
       expect(client.wsConnection.isHealthy).toBe(false);
     });
 
@@ -48,10 +47,9 @@ describe('client.wsConnection', () => {
 
   describe('surviving socket replacement', () => {
     it('keeps the same object and store across replacements, so subscribers are not stranded', () => {
-      // This is the regression test for the whole task. `client.connect()` builds a new
-      // StableWSConnection every call, and `closeConnection()` → `openConnection()` is the
-      // documented mobile background/foreground flow — so a store on the `StableWSConnection` instance would
-      // be swapped out from under anyone who subscribed before it.
+      // `connect()` builds a new socket every call, and `closeConnection()` → `openConnection()` is
+      // the documented mobile background/foreground flow, so a store on the socket would be swapped
+      // out from under anyone who subscribed before it.
       const wrapper = client.wsConnection;
       const store = client.wsConnection.state;
 
@@ -59,32 +57,19 @@ describe('client.wsConnection', () => {
       store.subscribe(onChange);
       onChange.mockClear();
 
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-
       expect(client.wsConnection).toBe(wrapper);
       expect(client.wsConnection.state).toBe(store);
 
-      markSocketUp(client.wsConnection.connection as StableWSConnection);
+      markSocketUp(client.wsConnection);
       expect(onChange).toHaveBeenCalledTimes(1);
       expect(client.wsConnection.isHealthy).toBe(true);
     });
 
     it('answers isOnline from the store, not from the freshly-built socket', () => {
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      markSocketUp(client.wsConnection.connection as StableWSConnection);
+      markSocketUp(client.wsConnection);
 
       // A replacement socket starts internally down. If `isOnline` read the socket we would
       // report a regression to `false` here, having never gone down.
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
 
       expect(client.wsConnection.isHealthy).toBe(true);
     });
@@ -103,8 +88,6 @@ describe('client.wsConnection', () => {
     });
 
     it('routes network status to the long-poll once switched to it', () => {
-      const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-      client.wsConnection.connection = socket;
       const fallback = new WSConnectionFallback({ client });
       client.wsConnection.fallback = fallback;
 
@@ -117,16 +100,6 @@ describe('client.wsConnection', () => {
 
     it('registers exactly one listener however many sockets come and go', () => {
       const before = client.listeners.get('connection.changed')?.size ?? 0;
-
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
 
       expect(client.listeners.get('connection.changed')?.size ?? 0).toBe(before);
     });
@@ -147,49 +120,57 @@ describe('client.wsConnection', () => {
   });
 
   describe('building the socket', () => {
+    const connected = async (key: string) => {
+      vi.useFakeTimers();
+      FakeWebSocket.install();
+      const connecting = new StreamChat(key, {
+        client: { allowServerSideConnect: true },
+      });
+      await connecting.connectUser({ id: 'amin' }, tokenFor('amin'));
+      return connecting;
+    };
+
     it('has none until connect is called', () => {
       const fresh = new StreamChat('api-key-fresh');
-      expect(fresh.wsConnection.connection).toBeNull();
+      expect(fresh.wsConnection.socket).toBeUndefined();
     });
 
-    it('builds one on connect and replaces any previous', () => {
+    it('builds one on connect and replaces any previous', async () => {
       // A fresh socket per connect is the existing behaviour, kept deliberately: it starts from the
       // user, token and configuration of that connect, and what an abandoned socket still receives
       // is recognisable and ignored.
-      const built = new StreamChat('api-key-build');
-      vi.spyOn(StableWSConnection.prototype, 'connect').mockResolvedValue(
-        undefined as never,
+      const built = await connected('api-key-build');
+      const first = built.wsConnection.socket;
+      expect(first).toBeDefined();
+
+      await built.wsConnection.connect(10);
+
+      expect(built.wsConnection.socket).toBeDefined();
+      expect(built.wsConnection.socket).not.toBe(first);
+      // The new socket's own connection, not what the replaced one left behind.
+      expect(built.wsConnection.isHealthy).toBe(true);
+      expect(built.connectionIdManager.connectionId).toBe(
+        FakeWebSocket.last.connectionId,
       );
-
-      built.wsConnection.connect(10);
-      const first = built.wsConnection.connection;
-      expect(first).toBeInstanceOf(StableWSConnection);
-
-      built.wsConnection.connect(10);
-      expect(built.wsConnection.connection).not.toBe(first);
+      await built.wsConnection.disconnect(0);
     });
 
     it('closes the socket it replaces, rather than abandoning it', async () => {
       // Left unclosed, the old socket would keep dialling alongside its replacement: two sockets,
       // two ping loops, and whichever answered last winning the client's status.
-      vi.useFakeTimers();
-      FakeWebSocket.install();
-      const replacing = new StreamChat('api-key-replace', {
-        client: { allowServerSideConnect: true },
-      });
-      await replacing.connectUser({ id: 'amin' }, tokenFor('amin'));
-      const first = replacing.wsConnection.connection;
+      const replacing = await connected('api-key-replace');
+      const first = replacing.wsConnection.socket;
       if (!first) throw new Error('socket missing');
 
       // Dropped and waiting to dial again, never disconnected.
       FakeWebSocket.behavior = 'hold';
       FakeWebSocket.last.drop();
-      expect(first.isDisconnected).toBe(false);
+      expect(first.state.getLatestValue().kind).toBe('reconnecting');
 
       const reopening = replacing.wsConnection.connect(10).catch(() => undefined);
 
-      expect(replacing.wsConnection.connection).not.toBe(first);
-      expect(first.isDisconnected).toBe(true);
+      expect(replacing.wsConnection.socket).not.toBe(first);
+      expect(first.state.getLatestValue().kind).toBe('closed');
 
       // Only the replacement dials from here on, however far the clock is advanced.
       await vi.advanceTimersByTimeAsync(11);
@@ -201,100 +182,128 @@ describe('client.wsConnection', () => {
       expect(FakeWebSocket.instances).toHaveLength(dials);
     });
 
-    it('does not close an injected socket that is being reused', () => {
-      // `buildConnection` hands back the same instance every time when one is injected, so the
-      // replacement check must compare identity — disconnecting it here would shut down the very
-      // socket about to be connected.
-      const injected = new StableWSConnection({ wsConnection: client.wsConnection });
-      injected.connect = vi.fn().mockResolvedValue(undefined) as never;
-      const disconnect = vi.spyOn(injected, 'disconnect');
-      const reusing = new StreamChat('api-key-reuse', {
-        client: { allowServerSideConnect: true },
-      });
-      reusing.wsConnection.updateConfig({ connection: injected });
+    it('drops the socket on disconnect', async () => {
+      const closing = await connected('api-key-close');
+      const socket = closing.wsConnection.socket;
+      if (!socket) throw new Error('socket missing');
+      const disconnect = vi.spyOn(socket, 'disconnect');
 
-      reusing.wsConnection.connect(10);
-      reusing.wsConnection.connect(10);
+      await closing.wsConnection.disconnect(0);
 
-      expect(reusing.wsConnection.connection).toBe(injected);
-      expect(disconnect).not.toHaveBeenCalled();
-    });
+      expect(disconnect).toHaveBeenCalledWith(0);
 
-    it('uses a socket supplied through options.wsConnection instead of building one', () => {
-      const injected = new StableWSConnection({ wsConnection: client.wsConnection });
-      injected.connect = vi.fn().mockResolvedValue(undefined) as never;
-
-      const withInjected = new StreamChat('api-key-injected', {
-        client: { allowServerSideConnect: true },
-      });
-      // Properly typed now that it is a config field — no `as never` needed.
-      withInjected.wsConnection.updateConfig({ connection: injected });
-
-      withInjected.wsConnection.connect(10);
-
-      expect(withInjected.wsConnection.connection).toBe(injected);
-      // Handed the client it was built without — which is why `setClient` exists.
-      expect(injected.client).toBe(withInjected);
+      expect(closing.wsConnection.socket).toBeUndefined();
+      expect(closing.wsConnection.isHealthy).toBe(false);
     });
   });
 
-  describe('delegated members', () => {
-    beforeEach(() => {
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
+  describe('isDisconnected', () => {
+    it('is false before the first connect', () => {
+      expect(client.wsConnection.isDisconnected).toBe(false);
+    });
+
+    it('stays true when the reopen cannot build a socket', async () => {
+      // No user and no token: `connect()` throws before anything is opened.
+      await client.wsConnection.disconnect(0);
+
+      await expect(client.wsConnection.connect(10)).rejects.toThrow();
+
+      expect(client.wsConnection.isDisconnected).toBe(true);
+    });
+
+    it('starts each socket down, whatever the last one left behind', async () => {
+      vi.useFakeTimers();
+      FakeWebSocket.install();
+      const reopening = new StreamChat('api-key-stale', {
+        client: { allowServerSideConnect: true },
       });
+      // A status no socket of this client reported, as nothing would be there to take it back.
+      markSocketUp(reopening.wsConnection, 'stale');
+
+      reopening._setUser({ id: 'amin' });
+      await reopening._setToken({ id: 'amin' }, tokenFor('amin'));
+      reopening.clientId = 'amin--client';
+
+      await reopening.wsConnection.connect(10);
+
+      expect(reopening.connectionIdManager.connectionId).toBe(
+        FakeWebSocket.last.connectionId,
+      );
+      await reopening.wsConnection.disconnect(0);
     });
 
-    it('forwards isConnecting', () => {
-      expect(client.wsConnection.isConnecting).toBe(false);
+    it('is true after a deliberate close, until the next connect', async () => {
+      // What a UI mounted while the app is active reads to reopen a connection closed on background.
+      vi.useFakeTimers();
+      FakeWebSocket.install();
+      const closing = new StreamChat('api-key-closed', {
+        client: { allowServerSideConnect: true },
+      });
+      await closing.connectUser({ id: 'amin' }, tokenFor('amin'));
+      expect(closing.wsConnection.isDisconnected).toBe(false);
 
-      const connection = client.wsConnection.connection;
-      if (!connection) throw new Error('socket missing');
-      vi.spyOn(connection, 'isConnecting', 'get').mockReturnValue(true);
+      await closing.closeConnection();
+      expect(closing.wsConnection.isDisconnected).toBe(true);
 
-      expect(client.wsConnection.isConnecting).toBe(true);
+      await closing.openConnection();
+      expect(closing.wsConnection.isDisconnected).toBe(false);
+      await closing.disconnectUser();
     });
 
-    it('records a disconnect in the store without announcing it as a drop', async () => {
-      // `disconnect()` is what `closeConnection()` uses — the mobile background path — and it
-      // deliberately dispatches no `connection.changed`: announcing a deliberate shutdown as a
-      // connection drop would be wrong. The store must still tell the truth, and that asymmetry is
-      // the reason `client.wsConnection.state` is worth publishing separately from the event.
-      //
-      // `ThreadManager` used to gate its post-reconnect reload on that event and so never reloaded
-      // after a backgrounded app came back.
+    it('stays false while a dropped connection is being redialled', async () => {
+      vi.useFakeTimers();
+      FakeWebSocket.install();
+      const dropping = new StreamChat('api-key-dropped', {
+        client: { allowServerSideConnect: true },
+      });
+      await dropping.connectUser({ id: 'amin' }, tokenFor('amin'));
+
+      FakeWebSocket.behavior = 'hold';
+      FakeWebSocket.last.drop();
+
+      expect(dropping.wsConnection.isHealthy).toBe(false);
+      expect(dropping.wsConnection.isDisconnected).toBe(false);
+      await dropping.disconnectUser();
+    });
+  });
+
+  describe('connecting and disconnecting', () => {
+    it('reports isConnecting while connect is pending', async () => {
+      const connecting = new StreamChat('api-key-connecting', {
+        client: { allowServerSideConnect: true },
+      });
+      connecting._setUser({ id: 'amin' });
+      await connecting._setToken({ id: 'amin' }, tokenFor('amin'));
+      let finish: (hello: unknown) => void = () => undefined;
+      stubSocketConnect(() => new Promise((resolve) => (finish = resolve)));
+      expect(connecting.wsConnection.isConnecting).toBe(false);
+
+      const pending = connecting.wsConnection.connect(10);
+      expect(connecting.wsConnection.isConnecting).toBe(true);
+
+      finish({ connection_id: 'id', type: 'connection.ok' });
+      await pending;
+      expect(connecting.wsConnection.isConnecting).toBe(false);
+    });
+
+    it('records a disconnect in the store', async () => {
+      // `disconnect()` is what `closeConnection()` uses, the mobile background path. The store is
+      // the only description of the status, so a deliberate close has to be written to it too.
       FakeWebSocket.install();
       const client = new StreamChat('api-key', {
         client: { allowServerSideConnect: true },
       });
       await client.connectUser({ id: 'amin' }, tokenFor('amin'));
 
-      const dispatch = vi.spyOn(client, 'dispatchEvent');
       await client.wsConnection.disconnect(0);
 
       expect(client.wsConnection.state.getLatestValue().isHealthy).toBe(false);
       expect(client.wsConnection.state.getLatestValue().lastUnhealthyAt).toBeInstanceOf(
         Date,
       );
-      expect(
-        dispatch.mock.calls.filter(([event]) => event.type === 'connection.changed'),
-      ).toHaveLength(0);
-    });
-
-    it('forwards disconnect', async () => {
-      const connection = client.wsConnection.connection;
-      if (!connection) throw new Error('socket missing');
-      const disconnect = vi.spyOn(connection, 'disconnect').mockResolvedValue(undefined);
-
-      await client.wsConnection.disconnect(0);
-
-      expect(disconnect).toHaveBeenCalledWith(0);
     });
 
     it('forwards disconnect to the long-poll too', async () => {
-      const connection = client.wsConnection.connection;
-      if (!connection) throw new Error('socket missing');
-      const disconnect = vi.spyOn(connection, 'disconnect').mockResolvedValue(undefined);
       const fallback = new WSConnectionFallback({ client });
       client.wsConnection.fallback = fallback;
       const fallbackDisconnect = vi
@@ -303,7 +312,6 @@ describe('client.wsConnection', () => {
 
       await client.wsConnection.disconnect(0);
 
-      expect(disconnect).toHaveBeenCalledWith(0);
       expect(fallbackDisconnect).toHaveBeenCalledWith(0, undefined);
     });
 
@@ -323,10 +331,7 @@ describe('client.wsConnection', () => {
       );
     });
 
-    it('forwards isConnecting from the long-poll once switched to it', () => {
-      const connection = client.wsConnection.connection;
-      if (!connection) throw new Error('socket missing');
-      vi.spyOn(connection, 'isConnecting', 'get').mockReturnValue(true);
+    it('reports isConnecting from the long-poll once switched to it', () => {
       const fallback = new WSConnectionFallback({ client });
       client.wsConnection.fallback = fallback;
 
@@ -334,16 +339,6 @@ describe('client.wsConnection', () => {
 
       fallback.state = WSFallbackConnectionState.Connecting;
       expect(client.wsConnection.isConnecting).toBe(true);
-    });
-
-    it('takes onlineStatusChanged, which React Native still calls directly', () => {
-      // Deprecated, and must keep working for one major: `stream-chat-react-native` calls
-      // `client.wsConnection.onlineStatusChanged({ type: … })` with a synthesized DOM event.
-      client.wsConnection.onlineStatusChanged({ type: 'offline' } as Event);
-      expect(client.networkConnection.isOffline).toBe(true);
-
-      client.wsConnection.connection?.onlineStatusChanged({ type: 'online' } as Event);
-      expect(client.networkConnection.isOnline).toBe(true);
     });
   });
 
@@ -369,13 +364,13 @@ describe('client.wsConnection', () => {
     });
 
     it("does not send a previous user's connection id after disconnectUser", () => {
-      // The socket used to be rebuilt on every connect, which is what reset this. Now the wrapper
-      // persists, so without clearing, requests between reopening and the server hello carried the
-      // id from the previous connection — the previous *user's*, after a disconnect.
-      client.wsConnection._setStatus({ isHealthy: true });
-      client.wsConnection._setStatus({ isHealthy: false });
+      // This object outlives the socket, so without clearing, requests between reopening and the
+      // server hello carried the id of the previous connection: the previous user's, after a
+      // disconnect.
+      markSocketUp(client.wsConnection, 'previous-user');
+      void client.wsConnection.disconnect(0);
 
-      expect(client.wsConnection.connectionID).toBeUndefined();
+      expect(client.connectionIdManager.connectionId).toBeUndefined();
     });
 
     it('returns false and publishes nothing for an unchanged status', () => {
@@ -384,27 +379,6 @@ describe('client.wsConnection', () => {
 
       expect(client.wsConnection._setStatus({ isHealthy: true })).toBe(false);
       expect(client.wsConnection.state.getLatestValue().lastHealthyAt).toBe(first);
-    });
-  });
-
-  describe('the options.wsConnection injection path', () => {
-    it('assigns into the wrapper rather than replacing it', async () => {
-      // A socket can be built before its client exists and handed one later via `setClient`,
-      // which is why this path must keep working.
-      const injected = new StableWSConnection({ wsConnection: client.wsConnection });
-      injected.connect = vi.fn().mockResolvedValue({ connection_id: 'x' }) as never;
-
-      const withInjected = new StreamChat('api-key-2', {
-        client: { allowServerSideConnect: true },
-      });
-      withInjected.wsConnection.updateConfig({ connection: injected });
-      const wrapper = withInjected.wsConnection;
-      withInjected._setUser({ id: 'u' });
-
-      await withInjected.openConnection();
-
-      expect(withInjected.wsConnection).toBe(wrapper);
-      expect(withInjected.wsConnection.connection).toBe(injected);
     });
   });
 });

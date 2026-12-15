@@ -120,8 +120,7 @@ describe('network connection, end to end', () => {
 
   describe('setStatus, the migration target for React Native', () => {
     it('reaches the socket the same way a reporter does', async () => {
-      // No reporter at all here. This is the replacement for reaching into
-      // `client.wsConnection.onlineStatusChanged` with a synthesized DOM event.
+      // No reporter at all here.
       const { client } = await clientWithSocket((configuring) =>
         configuring.networkConnection.setStatusReporter(undefined),
       );

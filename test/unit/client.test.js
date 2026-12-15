@@ -1,5 +1,5 @@
 import sinon from 'sinon';
-import { markSocketDown, markSocketUp } from './test-utils/socket';
+import { markSocketDown, markSocketUp, stubSocketConnect } from './test-utils/socket';
 import { tokenFor } from './test-utils/FakeWebSocket';
 import { CanceledError } from 'axios';
 import { generateMsg } from './test-utils/generateMessage';
@@ -9,7 +9,8 @@ import * as utils from '../../src/utils';
 import { StreamChat } from '../../src/client';
 import { ChatApi } from '../../src/gen-imports';
 import { chatLoggerSystem } from '../../src/logger';
-import { StableWSConnection } from '../../src/connection';
+import { CoordinatorSocketError } from '@stream-io/ws/coordinator';
+import { WSConnection } from '../../src/connection';
 import { WSFallbackConnectionState } from '../../src/connection/wsConnection/WSConnectionFallback';
 import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse';
 import { generateThreadResponse } from './test-utils/generateThreadResponse';
@@ -543,10 +544,10 @@ describe('Client openConnection', () => {
 	let client;
 
 	beforeEach(() => {
-		// `connect()` always builds its own StableWSConnection, so the seam is the prototype.
+		// `connect()` always builds its own socket, so the seam is the prototype.
 		// `isConnecting` has to flip synchronously — that is what the second `openConnection()`
 		// call reads to decide it should hand back the in-flight promise.
-		sinon.stub(StableWSConnection.prototype, 'connect').callsFake(function () {
+		sinon.stub(WSConnection.prototype, 'connect').callsFake(function () {
 			Object.defineProperty(this, 'isConnecting', { configurable: true, value: true });
 			return new Promise((resolve) => {
 				setTimeout(() => {
@@ -689,19 +690,16 @@ describe('Client watching requests across close/reopen', () => {
 	it('leaves the next watching request waiting when the reopen fails and the socket is retrying', async () => {
 		const { client, request } = setup();
 		client._setUser({ id: 'user' });
+		await client._setToken({ id: 'user' }, tokenFor('user'));
 
-		vi.spyOn(StableWSConnection.prototype, 'connect').mockImplementation(
-			async function () {
-				this.isDisconnected = false;
-				this.client.connectionIdManager.arm();
-				throw new Error(JSON.stringify({ message: 'connect failed', isWSFailure: true }));
-			},
-		);
+		stubSocketConnect(async () => {
+			throw new CoordinatorSocketError('handshake-timeout', 'connect failed');
+		});
 
 		client.openConnection().catch(() => {});
 		await flush();
 
-		// a WS failure leaves StableWSConnection retrying, so the request waits for that rather
+		// a WS failure leaves the socket retrying, so the request waits for that rather
 		// than being told no connection is being established
 		const query = client.queryChannels();
 		expect(await settled(query)).to.equal('pending');
@@ -714,34 +712,26 @@ describe('Client watching requests across close/reopen', () => {
 });
 
 describe('Client connection id after a failed initial connect', () => {
-	// what `_waitForHealthy` throws: the flag rides in the JSON message, not as a property
+	// what the socket rejects with: a timeout while it keeps dialling, or a refusal it gave up on
 	const connectError = (isWSFailure) =>
-		new Error(
-			JSON.stringify({
-				code: '',
-				StatusCode: '',
-				message: 'initial WS connection could not be established',
-				isWSFailure,
-			}),
-		);
+		isWSFailure
+			? new CoordinatorSocketError('handshake-timeout', 'timed out')
+			: new CoordinatorSocketError('refused', 'refused', { code: 5, statusCode: 403 });
 
 	const openConnectionFailingWith = async (error) => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		client._setUser({ id: 'user' });
+		await client._setToken({ id: 'user' }, tokenFor('user'));
 
-		vi.spyOn(StableWSConnection.prototype, 'connect').mockImplementation(
-			async function () {
-				// mirrors _connect(), which arms before anything can await a connection id
-				this.client.connectionIdManager.arm();
-				throw error;
-			},
-		);
+		stubSocketConnect(async () => {
+			throw error;
+		});
 
 		await client.openConnection().catch(() => {});
 		return client;
 	};
 
-	it('keeps waiters waiting when the socket failed and StableWSConnection is retrying', async () => {
+	it('keeps waiters waiting when the socket failed and the socket is retrying', async () => {
 		const client = await openConnectionFailingWith(connectError(true));
 
 		// onerror/onclose fired _reconnect() before this rejected, so the retry owns recovery:
@@ -768,10 +758,10 @@ describe('Client wsPromise close/reopen race', () => {
 	const timeout = (ms) =>
 		new Promise((resolve) => setTimeout(() => resolve('timeout'), ms));
 
-	// `client.connect()` builds its own StableWSConnection unconditionally, so the seam is
+	// `client.connect()` builds its own socket unconditionally, so the seam is
 	// `connect` itself rather than an injected socket: the stub installs the object the rest of
 	// the client reads (`isConnecting` / `isHealthy` / `disconnect`), drives the connection-id
-	// lifecycle the way StableWSConnection does, and hands back a promise the test settles by hand.
+	// lifecycle the way WSConnection does, and hands back a promise the test settles by hand.
 	const createClientWithHangingConnect = () => {
 		const connectResolvers = [];
 		let failNext = false;
@@ -784,7 +774,7 @@ describe('Client wsPromise close/reopen race', () => {
 			disconnect() {
 				this.isConnecting = false;
 				this.isHealthy = false;
-				// mirrors StableWSConnection.disconnect(): the id dies with the socket
+				// mirrors WSConnection.disconnect(): the id dies with the socket
 				client.connectionIdManager.reset();
 				return Promise.resolve();
 			},
@@ -889,7 +879,7 @@ describe('Client wsPromise close/reopen race', () => {
 		const { client, connectResolvers } = createClientWithHangingConnect();
 
 		client.openConnection().catch(() => {});
-		// StableWSConnection._reconnect() settles the connect promises on every successful
+		// A redial settles the connect promises on every successful
 		// reconnect, so this can land while the original connect() is still pending
 		client._settleConnectPromises();
 
@@ -1009,8 +999,7 @@ describe('Client connectUser', () => {
 	});
 
 	it('drops the connection id when the socket goes down', () => {
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
+		const socket = client.wsConnection;
 		markSocketUp(socket);
 		client.connectionIdManager.resolveConnectionId('ID');
 		expect(client.connectionIdManager.connectionId).to.equal('ID');
@@ -1034,8 +1023,7 @@ describe('Client connectUser', () => {
 
 	it('drops the connection id when the socket closes', async () => {
 		client.connectionIdManager.resolveConnectionId('ID');
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
+		const socket = client.wsConnection;
 		// the socket was never opened, so disconnect() only has to run its teardown
 		socket.ws = undefined;
 
@@ -3346,9 +3334,10 @@ describe('Client WSFallback', () => {
 	const userToken =
 		'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYW1pbiJ9.1R88K_f1CC2yrR6j1_OzMEbasfS_dxRSNbundEDBlJI';
 	const wsFailure = () =>
-		Object.assign(new Error('initial WS connection could not be established'), {
-			isWSFailure: true,
-		});
+		new CoordinatorSocketError(
+			'handshake-timeout',
+			'initial WS connection could not be established',
+		);
 	let client;
 	let socketConnect;
 
@@ -3382,13 +3371,9 @@ describe('Client WSFallback', () => {
 	beforeEach(() => {
 		client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		client.config.set({ client: { wsConnection: { enableWSFallback: true } } });
-		// As the real socket does: arms the connection id before failing.
-		socketConnect = vi
-			.spyOn(StableWSConnection.prototype, 'connect')
-			.mockImplementation(async () => {
-				client.connectionIdManager.arm();
-				throw wsFailure();
-			});
+		socketConnect = stubSocketConnect(async () => {
+			throw wsFailure();
+		});
 	});
 
 	afterEach(async () => {
@@ -3416,7 +3401,7 @@ describe('Client WSFallback', () => {
 
 		expect(health).toMatchObject({ type: 'connection.ok', connection_id: 'new_id' });
 		// the socket's own connect timeout, not a shortened one
-		expect(socketConnect).toHaveBeenCalledWith(undefined);
+		expect(socketConnect).toHaveBeenCalledWith(15_000);
 		expect(client.wsConnection.fallback.state).toBe(WSFallbackConnectionState.Connected);
 		expect(client.wsConnection.isHealthy).toBe(true);
 		expect(client.connectionIdManager.connectionId).toBe('new_id');

@@ -108,8 +108,8 @@ directly:
 client.networkConnection.setStatus(false);
 ```
 
-This is also the supported replacement for the old trick of synthesizing a DOM event and passing it to
-`client.wsConnection.onlineStatusChanged(...)`. That method still exists and is deprecated.
+This replaces the old trick of synthesizing a DOM event and passing it to
+`client.wsConnection.onlineStatusChanged(...)`, which is removed.
 
 ### The reporter contract
 

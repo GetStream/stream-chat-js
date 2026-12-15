@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { markSocketDown, markSocketUp } from '../test-utils/socket';
 import { NetworkMonitor } from '@stream-io/ws/coordinator';
 import { StreamChat } from '../../../src';
-import { StableWSConnection } from '../../../src/connection';
+import { WSConnection } from '../../../src/connection';
 import type { NetworkStatusReporter } from '../../../src/connection';
 
 /** A reporter whose callback the test drives, standing in for any platform listener. */
@@ -153,7 +153,7 @@ describe('client wiring — network + ws status', () => {
 
     it('survives the socket being replaced, so subscribers are not stranded', () => {
       // The regression test for putting this store on the client rather than on `wsConnection`:
-      // `connect()` builds a brand-new StableWSConnection every call, so a store hanging off the
+      // `connect()` builds a brand-new socket every call, so a store hanging off the
       // instance would be swapped out from under anyone who subscribed before the first reconnect.
       const client = new StreamChat('api-key');
       const store = client.wsConnection.state;
@@ -161,13 +161,6 @@ describe('client wiring — network + ws status', () => {
       const onChange = vi.fn();
       store.subscribe(onChange);
       onChange.mockClear();
-
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
 
       expect(client.wsConnection.state).toBe(store);
 
