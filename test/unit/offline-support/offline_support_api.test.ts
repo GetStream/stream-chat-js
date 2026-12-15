@@ -2147,6 +2147,32 @@ describe('OfflineSupportApi', () => {
           ).toEqual(['failed', 'sending', 'error']);
         });
 
+        it('keeps the failed messages stored for a channel that is not loaded', async () => {
+          const cid = 'messaging:not-loaded';
+          offlineDb.state.partialNext({ initialized: true, userId: 'user-1' });
+          offlineDb.getChannels.mockResolvedValue([
+            {
+              messages: [
+                { id: 'failed', status: 'failed', created_at: rewoundAt },
+                { id: 'confirmed', status: 'received', created_at: rewoundAt },
+              ],
+            },
+          ]);
+          client.messageStore.upsert({
+            id: 'sending',
+            cid,
+            created_at: rewoundAt,
+            status: 'sending',
+            type: 'regular',
+          } as LocalMessage);
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent(cid) });
+
+          expect(
+            offlineDb.deleteMessagesForChannelInRanges.mock.calls[0][0].keepMessageIds,
+          ).toEqual(['sending', 'failed']);
+        });
+
         it('stores no read for a channel that is not loaded', async () => {
           const result = await offlineDb.handleChannelRewoundEvent({
             event: rewoundEvent('messaging:not-loaded'),

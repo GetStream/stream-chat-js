@@ -971,15 +971,21 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     if (!channel || !rewind) return [];
     const { cid } = channel;
 
+    // the rewind keeps unsent messages in memory, as the server never had them
+    const unsentInMemory = this.client.messageStore
+      .values()
+      .filter((message) => message.cid === cid && !isServerConfirmedMessage(message))
+      .map(({ id }) => id);
+    // a channel that is not loaded has its failed messages only here
+    const failedInDb = (await this.getFailedMessages({ cid }).catch(() => [])).map(
+      ({ id }) => id,
+    );
+
     let queries = [
       ...(await this.deleteMessagesForChannelInRanges({
         cid,
         hiddenRanges: event.hidden_ranges ?? [],
-        // the rewind keeps unsent messages in memory, as the server never had them
-        keepMessageIds: this.client.messageStore
-          .values()
-          .filter((message) => message.cid === cid && !isServerConfirmedMessage(message))
-          .map(({ id }) => id),
+        keepMessageIds: [...new Set([...unsentInMemory, ...failedInDb])],
         execute: false,
       })),
       ...(await this.upsertChannelData({ channel, execute: false })),
