@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  HiddenRangeResponse,
   LocalMessage,
   MessageRequest,
   MessageResponse,
@@ -7,6 +8,7 @@ import type {
   OwnUserResponse,
   ReactionGroupResponse,
   ReactionResponse,
+  TimestampNS,
   UserResponse,
 } from './types';
 import type { Channel } from './channel';
@@ -858,6 +860,20 @@ export const isServerConfirmedMessage = (
   message: Pick<LocalMessage, 'status' | 'type'>,
 ) =>
   message.status !== 'sending' && message.status !== 'failed' && message.type !== 'error';
+
+/**
+ * Whether a message created at `createdAt` is in one of a channel's hidden ranges. `to` is always
+ * hidden, `from` only when `from_inclusive` is true.
+ */
+export const isInHiddenRanges = (
+  createdAt: TimestampNS | null,
+  hiddenRanges: HiddenRangeResponse[],
+) =>
+  createdAt !== null &&
+  hiddenRanges.some(
+    ({ from, from_inclusive, to }) =>
+      (from_inclusive ? createdAt >= from : createdAt > from) && createdAt <= to,
+  );
 
 export const isBlockedMessage = (message: LocalMessage) =>
   message.type === 'error' && message.moderation?.action === 'remove';

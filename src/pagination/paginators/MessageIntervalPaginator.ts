@@ -22,6 +22,7 @@ import {
 import type {
   ChannelStateResponse,
   GetRepliesResponse,
+  HiddenRangeResponse,
   LocalMessage,
   MessagePaginationParams,
   PinnedMessagePaginationOptions,
@@ -38,6 +39,7 @@ import { StateStore } from '@stream-io/state-store';
 import {
   formatMessage,
   generateUUIDv4,
+  isInHiddenRanges,
   isServerConfirmedMessage,
   isThreadOnlyReply,
   toDeletedMessage,
@@ -2008,24 +2010,23 @@ export class MessageIntervalPaginator extends BasePaginator<
   };
 
   /**
-   * Removes the loaded server-confirmed messages created after `after` (from the oldest when not
-   * set) and at or before `upTo`, from every interval, in one publish; unsent messages stay. Tells
-   * whether the newest interval lost any and whether it still holds a server-confirmed message.
-   * The offline DB is left to the caller.
+   * Removes the loaded server-confirmed messages created within `hiddenRanges`, from every
+   * interval, in one publish; unsent messages stay. Tells whether the newest interval lost any and
+   * whether it still holds a server-confirmed message. The offline DB is left to the caller.
    */
-  rewind({ after, upTo }: { after?: TimestampNS | null; upTo: TimestampNS }): {
+  rewind(hiddenRanges: HiddenRangeResponse[]): {
     removed: LocalMessage[];
     removedFromHead: boolean;
     serverMessageLeft: boolean;
   } {
     const headIds = new Set(this.anchoredHeadItems.map(({ id }) => id));
-    const removed = this._itemIndex.values().filter((message) => {
-      if (!isServerConfirmedMessage(message)) return false;
-      const createdAt = getMessageCreatedAtTimestamp(message);
-      return (
-        createdAt !== null && (after == null || createdAt > after) && createdAt <= upTo
+    const removed = this._itemIndex
+      .values()
+      .filter(
+        (message) =>
+          isServerConfirmedMessage(message) &&
+          isInHiddenRanges(getMessageCreatedAtTimestamp(message), hiddenRanges),
       );
-    });
     this.batch(() => removed.forEach(({ id }) => this.removeItem({ id })), {
       coalesce: true,
     });

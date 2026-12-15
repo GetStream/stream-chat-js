@@ -2326,6 +2326,12 @@ describe('Channel _handleChannelEvent', function () {
 		const msg = (id, minute, overrides = {}) =>
 			generateMsg({ id, cid: channel.cid, date: at(minute), ...overrides });
 		const ids = () => channel.messagePaginator.items.map((m) => m.id);
+		const range = (from, to, fromInclusive = false) => ({
+			from: convertDateToTimestamp(at(from)),
+			to: convertDateToTimestamp(at(to)),
+			from_inclusive: fromInclusive,
+		});
+		// the rewind kept the channel up to minute 2 and hid everything after it, up to minute 5
 		const rewoundEvent = ({ rewind = {}, ...overrides } = {}) => ({
 			type: 'channel.rewound',
 			cid: channel.cid,
@@ -2338,6 +2344,7 @@ describe('Channel _handleChannelEvent', function () {
 				created_at: convertDateToTimestamp(at(5)),
 				...rewind,
 			},
+			hidden_ranges: [range(2, 5)],
 			...overrides,
 		});
 
@@ -2398,6 +2405,7 @@ describe('Channel _handleChannelEvent', function () {
 			const toM1 = rewoundEvent({
 				channel: { last_message_at: convertDateToTimestamp(at(1)) },
 				rewind: { message_id: 'm1' },
+				hidden_ranges: [range(1, 5)],
 			});
 			channel._handleChannelEvent(toM1);
 			channel._handleChannelEvent(toM1);
@@ -2427,7 +2435,10 @@ describe('Channel _handleChannelEvent', function () {
 
 			// m2 is not loaded yet, so the rewind hides nothing loaded
 			channel._handleChannelEvent(
-				rewoundEvent({ channel: { last_message_at: convertDateToTimestamp(at(1)) } }),
+				rewoundEvent({
+					channel: { last_message_at: convertDateToTimestamp(at(1)) },
+					hidden_ranges: [range(1, 5)],
+				}),
 			);
 
 			// the running request predates the rewind and brings m2
@@ -2513,15 +2524,39 @@ describe('Channel _handleChannelEvent', function () {
 		it('removes the target too when the rewind is inclusive', () => {
 			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3)]);
 
-			// inclusive: the server sets `last_message_at` to the message before the target
 			channel._handleChannelEvent(
 				rewoundEvent({
 					channel: { last_message_at: convertDateToTimestamp(at(1)) },
 					rewind: { inclusive: true },
+					hidden_ranges: [range(2, 5, true)],
 				}),
 			);
 
 			expect(ids()).toEqual(['m1']);
+		});
+
+		it('removes the messages of every hidden range and keeps those between them', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+
+			channel._handleChannelEvent(
+				rewoundEvent({ hidden_ranges: [range(0, 1, true), range(3, 5)] }),
+			);
+
+			expect(ids()).toEqual(['m2', 'm3']);
+		});
+
+		it('keeps a message sent while the rewind ran, after its range', () => {
+			seedLatestWindow(channel, [msg('m1', 1), msg('m2', 2), msg('m3', 3), msg('m4', 4)]);
+
+			// the racing send moved `last_message_at` past the hidden messages
+			channel._handleChannelEvent(
+				rewoundEvent({
+					channel: { last_message_at: convertDateToTimestamp(at(4)) },
+					hidden_ranges: [range(2, 3)],
+				}),
+			);
+
+			expect(ids()).toEqual(['m1', 'm2', 'm4']);
 		});
 
 		it('keeps failed messages and messages created after the rewind', () => {
@@ -2659,6 +2694,13 @@ describe('Channel _handleChannelEvent', function () {
 				hidden_count_at_rewind: 2,
 				created_at: convertDateToTimestamp(at(5)),
 			},
+			hidden_ranges: [
+				{
+					from: convertDateToTimestamp(at(2)),
+					to: convertDateToTimestamp(at(5)),
+					from_inclusive: false,
+				},
+			],
 			// the user's total unread count across channels
 			unread_count: 41,
 			...overrides,

@@ -1739,6 +1739,13 @@ describe('ChannelManager', () => {
       channel: { last_message_at: convertDateToTimestamp(at(1)) },
       cid: rewound.cid,
       created_at: convertDateToTimestamp(new Date()),
+      hidden_ranges: [
+        {
+          from: convertDateToTimestamp(at(1)),
+          from_inclusive: false,
+          to: convertDateToTimestamp(at(6)),
+        },
+      ],
       rewind: {
         created_at: convertDateToTimestamp(at(6)),
         hidden_count_at_rewind: 1,
@@ -2362,6 +2369,13 @@ describe('ChannelManager', () => {
         channel: { last_message_at: convertDateToTimestamp(at(1)) },
         cid: channel.cid,
         created_at: convertDateToTimestamp(new Date()),
+        hidden_ranges: [
+          {
+            from: convertDateToTimestamp(at(1)),
+            from_inclusive: false,
+            to: convertDateToTimestamp(at(3)),
+          },
+        ],
         rewind: {
           created_at: convertDateToTimestamp(at(3)),
           hidden_count_at_rewind: 1,

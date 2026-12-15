@@ -2017,6 +2017,14 @@ describe('OfflineSupportApi', () => {
       describe('handleChannelRewoundEvent', () => {
         const lastMessageAt = convertDateToTimestamp('2025-05-20T10:00:00Z');
         const rewoundAt = convertDateToTimestamp('2025-05-20T11:00:00Z');
+        const hiddenRanges = [
+          {
+            from: convertDateToTimestamp('2025-05-19T10:00:00Z'),
+            to: convertDateToTimestamp('2025-05-19T10:30:00Z'),
+            from_inclusive: true,
+          },
+          { from: lastMessageAt, to: rewoundAt, from_inclusive: false },
+        ];
         const rewoundEvent = (cid = 'messaging:rewound') =>
           ({
             ...baseEvent,
@@ -2030,11 +2038,12 @@ describe('OfflineSupportApi', () => {
               hidden_count_at_rewind: 2,
               created_at: rewoundAt,
             },
+            hidden_ranges: hiddenRanges,
           }) as Event as EventPayload<'channel.rewound'>;
         const lastReadDate = new Date('2025-05-19T09:00:00Z');
 
         beforeEach(() => {
-          offlineDb.deleteMessagesForChannelInRange.mockResolvedValue([
+          offlineDb.deleteMessagesForChannelInRanges.mockResolvedValue([
             'DELETE * FROM messages IN RANGE',
           ]);
           offlineDb.upsertChannelData.mockResolvedValue(['UPSERT channel']);
@@ -2056,15 +2065,14 @@ describe('OfflineSupportApi', () => {
           vi.clearAllMocks();
         });
 
-        it('deletes the hidden range, stores the channel data and the own read, in one batch', async () => {
+        it('deletes the hidden ranges, stores the channel data and the own read, in one batch', async () => {
           const event = rewoundEvent();
 
           const result = await offlineDb.handleChannelRewoundEvent({ event });
 
-          expect(offlineDb.deleteMessagesForChannelInRange).toHaveBeenCalledWith({
+          expect(offlineDb.deleteMessagesForChannelInRanges).toHaveBeenCalledWith({
             cid: 'messaging:rewound',
-            after: lastMessageAt,
-            upTo: rewoundAt,
+            hiddenRanges,
             keepMessageIds: [],
             execute: false,
           });
@@ -2115,7 +2123,7 @@ describe('OfflineSupportApi', () => {
           await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent(cid) });
 
           expect(
-            offlineDb.deleteMessagesForChannelInRange.mock.calls[0][0].keepMessageIds,
+            offlineDb.deleteMessagesForChannelInRanges.mock.calls[0][0].keepMessageIds,
           ).toEqual(['failed', 'sending', 'error']);
         });
 
@@ -2124,7 +2132,7 @@ describe('OfflineSupportApi', () => {
             event: rewoundEvent('messaging:not-loaded'),
           });
 
-          expect(offlineDb.deleteMessagesForChannelInRange).toHaveBeenCalled();
+          expect(offlineDb.deleteMessagesForChannelInRanges).toHaveBeenCalled();
           expect(offlineDb.upsertReads).not.toHaveBeenCalled();
           expect(result).toEqual(['DELETE * FROM messages IN RANGE', 'UPSERT channel']);
         });
@@ -2145,7 +2153,7 @@ describe('OfflineSupportApi', () => {
           } as unknown as EventPayload<'channel.rewound'>;
 
           expect(await offlineDb.handleChannelRewoundEvent({ event })).toEqual([]);
-          expect(offlineDb.deleteMessagesForChannelInRange).not.toHaveBeenCalled();
+          expect(offlineDb.deleteMessagesForChannelInRanges).not.toHaveBeenCalled();
         });
       });
 

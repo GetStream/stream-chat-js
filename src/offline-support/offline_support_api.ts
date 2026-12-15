@@ -183,10 +183,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   abstract deleteMessagesForChannel: OfflineDBApi['deleteMessagesForChannel'];
 
   /**
-   * Deletes a channel's messages created in a range, as a rewind hides them, cascading to their
-   * reactions. The messages in `keepMessageIds` stay.
+   * Deletes a channel's messages created in its hidden ranges, as a rewind hides them, cascading to
+   * their reactions. The messages in `keepMessageIds` stay.
    */
-  abstract deleteMessagesForChannelInRange: OfflineDBApi['deleteMessagesForChannelInRange'];
+  abstract deleteMessagesForChannelInRanges: OfflineDBApi['deleteMessagesForChannelInRanges'];
 
   /** Deletes all pending tasks of a message (pending tasks table only). */
   abstract dropPendingTasks: OfflineDBApi['dropPendingTasks'];
@@ -892,9 +892,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
   };
 
   /**
-   * Deletes the messages a rewind hid (created after the channel's new `last_message_at`, up to the
-   * rewind's `created_at`), stores the channel's new data and, for a loaded channel, the own read
-   * with the unread count the channel lowered.
+   * Deletes the messages in the event's hidden ranges, stores the channel's new data and, for a
+   * loaded channel, the own read with the unread count the channel lowered.
    *
    * @param payload.event - The WS event we are trying to process.
    * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
@@ -912,10 +911,9 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     const { cid } = channel;
 
     let queries = [
-      ...(await this.deleteMessagesForChannelInRange({
+      ...(await this.deleteMessagesForChannelInRanges({
         cid,
-        after: channel.last_message_at,
-        upTo: rewind.created_at,
+        hiddenRanges: event.hidden_ranges ?? [],
         // the rewind keeps unsent messages in memory, as the server never had them
         keepMessageIds: this.client.messageStore
           .values()

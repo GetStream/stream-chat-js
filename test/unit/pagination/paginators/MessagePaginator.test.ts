@@ -1415,6 +1415,11 @@ describe('MessagePaginator', () => {
       minute: number,
       overrides: Partial<MessageResponse> = {},
     ) => createMessage({ cid: channel.cid, id, created_at: at(minute), ...overrides });
+    const range = (from: number, to: number, fromInclusive = false) => ({
+      from: at(from),
+      to: at(to),
+      from_inclusive: fromInclusive,
+    });
     const loadMessages = (paginator: MessagePaginator, messages: LocalMessage[]) =>
       paginator.setItems({
         valueOrFactory: messages,
@@ -1422,7 +1427,7 @@ describe('MessagePaginator', () => {
         isLastPage: true,
       });
 
-    it('removes the messages created after `after` and at or before `upTo`', () => {
+    it('removes the messages created after `from` and at or before `to`', () => {
       const paginator = new MessagePaginator({ channel, itemIndex });
       loadMessages(paginator, [
         messageAt('kept-before', 1),
@@ -1432,7 +1437,7 @@ describe('MessagePaginator', () => {
         messageAt('sent-after-rewind', 5),
       ]);
 
-      const { removed } = paginator.rewind({ after: at(2), upTo: at(4) });
+      const { removed } = paginator.rewind([range(2, 4)]);
 
       expect(removed.map((message) => message.id)).toEqual(['hidden-1', 'at-up-to']);
       expect(paginator.items?.map((message) => message.id)).toEqual([
@@ -1442,7 +1447,7 @@ describe('MessagePaginator', () => {
       ]);
     });
 
-    it('removes every message up to `upTo` when there is no `after`', () => {
+    it('removes the message at `from` when the range includes it', () => {
       const paginator = new MessagePaginator({ channel, itemIndex });
       loadMessages(paginator, [
         messageAt('m1', 1),
@@ -1450,7 +1455,7 @@ describe('MessagePaginator', () => {
         messageAt('m3', 3),
       ]);
 
-      paginator.rewind({ after: null, upTo: at(2) });
+      paginator.rewind([range(1, 2, true)]);
 
       expect(paginator.items?.map((message) => message.id)).toEqual(['m3']);
     });
@@ -1464,7 +1469,7 @@ describe('MessagePaginator', () => {
         messageAt('hidden', 5),
       ]);
 
-      const { removed } = paginator.rewind({ after: at(1), upTo: at(6) });
+      const { removed } = paginator.rewind([range(1, 6)]);
 
       expect(removed.map((message) => message.id)).toEqual(['hidden']);
       expect(paginator.items?.map((message) => message.id)).toEqual([
@@ -1486,7 +1491,7 @@ describe('MessagePaginator', () => {
       });
       emits = 0; // the synchronous initial call is not a change
 
-      paginator.rewind({ after: at(1), upTo: at(5) });
+      paginator.rewind([range(1, 5)]);
 
       expect(emits).toBe(1);
       unsubscribe();
@@ -1506,7 +1511,7 @@ describe('MessagePaginator', () => {
       });
       loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
 
-      paginator.rewind({ after: at(1), upTo: at(6) });
+      paginator.rewind([range(1, 6)]);
 
       expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
       expect(hardDeleteMessages).not.toHaveBeenCalled();
@@ -1516,8 +1521,8 @@ describe('MessagePaginator', () => {
       const paginator = new MessagePaginator({ channel, itemIndex });
       loadMessages(paginator, [messageAt('m1', 1), messageAt('m2', 2)]);
 
-      expect(paginator.rewind({ after: at(2), upTo: at(5) }).removedFromHead).toBe(false);
-      expect(paginator.rewind({ after: at(1), upTo: at(5) }).removedFromHead).toBe(true);
+      expect(paginator.rewind([range(2, 5)]).removedFromHead).toBe(false);
+      expect(paginator.rewind([range(1, 5)]).removedFromHead).toBe(true);
     });
 
     it('tells whether the newest interval still holds a server-confirmed message', () => {
@@ -1528,25 +1533,21 @@ describe('MessagePaginator', () => {
         messageAt('m3', 3),
       ]);
 
-      expect(paginator.rewind({ after: at(1), upTo: at(5) }).serverMessageLeft).toBe(
-        true,
-      );
-      expect(paginator.rewind({ after: null, upTo: at(5) }).serverMessageLeft).toBe(
-        false,
-      );
+      expect(paginator.rewind([range(1, 5)]).serverMessageLeft).toBe(true);
+      expect(paginator.rewind([range(1, 5, true)]).serverMessageLeft).toBe(false);
     });
 
     it('leaves the latest message time and the unread snapshot to the list owner', () => {
-      // a thread's reply list may rewind too: the range bounds say nothing about its newest reply
+      // a thread's reply list may rewind too: the ranges say nothing about its newest reply
       const paginator = new MessagePaginator({ channel, itemIndex });
       loadMessages(paginator, [messageAt('m1', 1), messageAt('m3', 3)]);
       paginator.setQueriedLatestMessageAt(at(3));
       paginator.setUnreadSnapshot({ firstUnreadMessageId: 'm3', unreadCount: 1 });
 
-      paginator.rewind({ after: at(2), upTo: at(5) });
+      paginator.rewind([range(2, 5)]);
 
       expect(paginator.items?.map((message) => message.id)).toEqual(['m1']);
-      // as for a hard delete of the newest message, not the range bound `after`
+      // as for a hard delete of the newest message, not a range bound
       expect(paginator.latestMessageAt).toBe(at(1));
       expect(paginator.unreadStateSnapshot.getLatestValue()).toMatchObject({
         firstUnreadMessageId: 'm3',

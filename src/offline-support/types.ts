@@ -6,6 +6,7 @@ import type {
   ChannelStateResponseFields,
   DraftResponse,
   GetApplicationResponse,
+  HiddenRangeResponse,
   LocalMessage,
   MessageMarkResponse,
   MessageMarkWithUserResponse,
@@ -227,13 +228,15 @@ export type DBDeleteMessagesForChannelType = {
   execute?: boolean;
 };
 
-export type DBDeleteMessagesForChannelInRangeType = {
+export type DBDeleteMessagesForChannelInRangesType = {
   cid: string;
-  /** Messages created after it are deleted; none means from the first one (unix nanoseconds). */
-  after?: TimestampNS | null;
-  /** Messages created at or before it are deleted (unix nanoseconds). */
-  upTo: TimestampNS;
-  /** Messages kept even inside the range: the unsent ones, which the server never had. */
+  /**
+   * The channel's hidden ranges, in unix nanoseconds. A message is deleted when its `created_at`
+   * is after `from` (or at it, with `from_inclusive`) and at or before `to`. An empty list deletes
+   * nothing.
+   */
+  hiddenRanges: HiddenRangeResponse[];
+  /** Messages kept even inside a range: the unsent ones, which the server never had. */
   keepMessageIds?: string[];
   execute?: boolean;
 };
@@ -337,8 +340,8 @@ export interface OfflineDBApi {
   deleteMessagesForChannel: (
     options: DBDeleteMessagesForChannelType,
   ) => Promise<ExecuteBatchDBQueriesType>;
-  deleteMessagesForChannelInRange: (
-    options: DBDeleteMessagesForChannelInRangeType,
+  deleteMessagesForChannelInRanges: (
+    options: DBDeleteMessagesForChannelInRangesType,
   ) => Promise<ExecuteBatchDBQueriesType>;
   dropPendingTasks: (
     options: DBDropPendingTasksType,

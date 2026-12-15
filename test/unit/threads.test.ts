@@ -1753,6 +1753,10 @@ describe('Threads 2.0', () => {
             hidden_count_at_rewind: 1,
             created_at: at(5),
           },
+          hidden_ranges: [
+            { from: at(0), to: at(0.5), from_inclusive: true },
+            { from: at(2), to: at(5), from_inclusive: false },
+          ],
         });
         const threadWith = ({
           parentAt,
@@ -1791,6 +1795,24 @@ describe('Threads 2.0', () => {
           client.dispatchEvent(rewoundEvent('notification.channel_rewound'));
 
           expect(isStale(thread)).toBe(true);
+        });
+
+        it('flags a thread stale when its latest reply came after the rewind', () => {
+          const thread = threadWith({ parentAt: 1, lastReplyAt: 6 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(isStale(thread)).toBe(true);
+        });
+
+        it('records parentHiddenAt when an earlier range hid the parent', () => {
+          const thread = threadWith({ parentAt: 0, lastReplyAt: 1 });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(thread.state.getLatestValue().parentHiddenAt).toBe(at(5));
         });
 
         it('leaves a thread whose replies are all among the kept messages', () => {

@@ -2810,24 +2810,21 @@ export class Channel extends ChannelApi {
         break;
       }
       // `channel.rewound` reaches watchers, `notification.channel_rewound` the members that are
-      // connected but not watching. The rewind hid every message created after the channel's new
-      // `last_message_at`, up to its `created_at`. The event's `unread_count` is the user's total.
+      // connected but not watching. Both carry every range the channel's rewinds hid. The event's
+      // `unread_count` is the user's total.
       case 'channel.rewound':
       case 'notification.channel_rewound': {
         if (event.channel) channel.data = { ...channel.data, ...event.channel };
         if (!event.rewind) break;
-        const range = {
-          after: event.channel?.last_message_at,
-          upTo: event.rewind.created_at,
-        };
+        const hiddenRanges = event.hidden_ranges ?? [];
         const { removed, removedFromHead, serverMessageLeft } =
-          this.messagePaginator.rewind(range);
+          this.messagePaginator.rewind(hiddenRanges);
         // the newest visible message may not be loaded, so its time comes from the channel
         this.messagePaginator.setQueriedLatestMessageAt(
           event.channel?.last_message_at ?? null,
         );
         this.messagePaginator.forgetInUnreadSnapshot(removed);
-        this.pinnedMessagesPaginator.rewind(range);
+        this.pinnedMessagesPaginator.rewind(hiddenRanges);
         if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
 
         if (this.isQueryingChannel) {

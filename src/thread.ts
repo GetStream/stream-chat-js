@@ -1,5 +1,5 @@
 import { StateStore } from '@stream-io/state-store';
-import { formatMessage } from './utils';
+import { formatMessage, isInHiddenRanges } from './utils';
 import type {
   DraftResponse,
   EventPayload,
@@ -557,26 +557,20 @@ export class Thread extends WithSubscriptions {
     );
 
   /**
-   * A rewind hides replies by `created_at` as it hides channel messages, so a thread holding a
-   * reply newer than the channel's `last_message_at` after it reloads when shown. A hidden parent
-   * hides the whole thread, which then only records `parentHiddenAt`.
+   * A rewind hides replies by `created_at` as it hides channel messages, so a thread whose latest
+   * reply is in the newest hidden range or after it reloads when shown. A hidden parent hides the
+   * whole thread, which then only records `parentHiddenAt`.
    */
   public handleChannelRewound = (
     event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>,
   ) => {
-    const { channel, cid, rewind } = event;
+    const { cid, hidden_ranges: hiddenRanges = [], rewind } = event;
     if (!rewind || cid !== this.channel.cid) return;
     const { isLoading, isStateStale, parentHiddenAt, parentMessage } =
       this.state.getLatestValue();
     if (parentHiddenAt !== null) return;
-    const after = channel?.last_message_at;
-    const isNewerThanKept = (at: TimestampNS | null) =>
-      at !== null && (after == null || at > after);
 
-    if (
-      isNewerThanKept(parentMessage.created_at) &&
-      parentMessage.created_at <= rewind.created_at
-    ) {
+    if (isInHiddenRanges(parentMessage.created_at, hiddenRanges)) {
       this.state.partialNext({ parentHiddenAt: rewind.created_at });
       return;
     }
@@ -585,8 +579,16 @@ export class Thread extends WithSubscriptions {
       this._rewoundDuringReload = true;
       return;
     }
-    if (isStateStale || !isNewerThanKept(this.messagePaginator.latestMessageAt)) return;
-    this.markStale();
+    // sorted by `from`
+    const newestRange = hiddenRanges[hiddenRanges.length - 1];
+    const latestReplyAt = this.messagePaginator.latestMessageAt;
+    if (isStateStale || !newestRange || latestReplyAt === null) return;
+    if (
+      isInHiddenRanges(latestReplyAt, [newestRange]) ||
+      latestReplyAt > newestRange.to
+    ) {
+      this.markStale();
+    }
   };
 
   /**
