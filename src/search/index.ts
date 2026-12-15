@@ -7,4 +7,4 @@ export * from './MessageSearchSource';
 export * from './types';
 export { getSearchSourceStatus, getSearchStatus } from './searchStatus';
 export type { SearchSourceStatus, SearchStatus } from './searchStatus';
-export { UnifiedSearchError } from './unifiedSearch/UnifiedSearchError';
+export * from './unifiedSearch';

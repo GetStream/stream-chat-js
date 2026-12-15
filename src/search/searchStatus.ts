@@ -36,7 +36,12 @@ export const isRetryableSearchError = (error: unknown): boolean => {
   return isErrorRetryable(error as Error & { code: number }) || isTransportFailure(error);
 };
 
-const getHttpStatus = (error: Error) => {
+/**
+ * The HTTP status of a failed request, read from the error or its response.
+ *
+ * @internal
+ */
+export const getHttpStatus = (error: Error) => {
   const { response, status } = error as {
     response?: { status?: unknown };
     status?: unknown;
