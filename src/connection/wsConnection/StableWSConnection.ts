@@ -4,7 +4,7 @@ import {
   TokenManager as SocketTokenManager,
 } from '@stream-io/ws/coordinator';
 import { chatLoggerSystem } from '../../logger';
-import { sleep } from '../../utils';
+import { toWSConnectError } from './connectError';
 import type {
   CoordinatorSocketConfig,
   CoordinatorSocketState,
@@ -16,55 +16,6 @@ import type { TokenManager } from '../../token_manager';
 import type { WSConnectionConfig } from './types';
 
 const logger = chatLoggerSystem.getLogger('connection');
-
-/** The message `connect()` has always rejected with when the socket did not connect in time. */
-const CONNECT_TIMEOUT_MESSAGE = 'initial WS connection could not be established';
-
-/**
- * The error a failed `connect()` rejects with: a JSON summary in the message (`code`, `StatusCode`,
- * `message`, `isWSFailure`), as this SDK has always reported it and `isWSFailure()` reads it, with
- * the socket's own error as the `cause`.
- *
- * `isWSFailure` is `false` when the server refused the client or the token is unusable: the socket
- * has given up, or will only be refused again.
- */
-export const toWSConnectError = (error: unknown): Error => {
-  if (!(error instanceof CoordinatorSocketError)) {
-    return error instanceof Error ? error : new Error(String(error));
-  }
-
-  if (error.kind === 'token-provider') {
-    // `TokenManager.loadToken` already words a failing provider.
-    return error.cause instanceof Error
-      ? error.cause
-      : new Error(`Call to tokenProvider failed with message: ${error.message}`, {
-          cause: error,
-        });
-  }
-
-  if (error.kind === 'token-mismatch') {
-    return new Error(
-      'userToken does not have a user_id or is not matching with user.id',
-      { cause: error },
-    );
-  }
-
-  const timedOut = error.kind === 'handshake-timeout';
-  // A connect that timed out carries what the last dial failed with.
-  const reason =
-    timedOut && error.cause instanceof CoordinatorSocketError ? error.cause : error;
-  const refused = reason.kind === 'refused';
-
-  return new Error(
-    JSON.stringify({
-      code: refused ? reason.code : timedOut ? '' : (reason.closeCode ?? ''),
-      StatusCode: refused ? reason.statusCode : '',
-      message: timedOut && !refused ? CONNECT_TIMEOUT_MESSAGE : reason.message,
-      isWSFailure: !refused,
-    }),
-    { cause: error },
-  );
-};
 
 /**
  * The token source the socket reads, backed by the client's `TokenManager`, so the socket and the
@@ -165,26 +116,20 @@ export class StableWSConnection {
     this.client.connectionIdManager.arm();
     this.isAwaitingConnect = true;
 
-    const startedAt = Date.now();
     try {
       const hello = await socket.connect(timeout);
       logger.withExtraTags('connect').info('Established a WebSocket connection.');
       return hello as unknown as ConnectionOpen;
     } catch (error) {
-      this.isAwaitingConnect = false;
       logger
         .withExtraTags('connect')
         .warn('An error occurred while connecting.', { error });
 
       if (error instanceof CoordinatorSocketError && error.kind === 'aborted') {
-        // Closed while connecting, as an app going to the background does. Whoever awaits the
-        // connect is given the rest of the timeout, in which a reopened socket can answer instead.
-        await sleep(Math.max(0, timeout - (Date.now() - startedAt)));
-        throw toWSConnectError(
-          new CoordinatorSocketError('handshake-timeout', CONNECT_TIMEOUT_MESSAGE, {
-            cause: error,
-          }),
-        );
+        // Closed while connecting, as an app going to the background does. This attempt never
+        // settles: the client's connect promise stays pending for the socket that reopens it, and
+        // `disconnectUser()` rejects it.
+        return await new Promise<never>(() => undefined);
       }
 
       throw toWSConnectError(error);
@@ -244,7 +189,7 @@ export class StableWSConnection {
       clientId: client.clientId,
       logger,
       network: this.wsConnection.networkMonitor,
-      products: products ?? ['chat'],
+      products,
       timing: {
         connectTimeoutMs: config.connectTimeoutMs,
         healthCheckGraceMs: config.healthCheckGracePeriodMs,

@@ -3,11 +3,6 @@ import type { StableWSConnection } from '../../../src/connection';
 
 /** The states a `CoordinatorSocket` reports, for tests that tell a `StableWSConnection` of one. */
 export const socketState = {
-  closedByUser: (): CoordinatorSocketState => ({
-    cause: undefined,
-    kind: 'closed',
-    reason: 'user',
-  }),
   connected: (connectionId = 'mock-connection-id'): CoordinatorSocketState => ({
     connectionId,
     hello: { connection_id: connectionId, type: 'connection.ok' },

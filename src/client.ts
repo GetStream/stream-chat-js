@@ -2180,13 +2180,11 @@ export class StreamChat extends ChatApi {
    * first frame, and the long-poll fallback sends it as `longPoll()`'s `json` query param.
    *
    * @private
-   *
-   * @param token - The long-poll passes none: it authenticates through the `Authorization` header.
    */
-  _buildWSAuthPayload = (token?: string): WSAuthMessage => ({
-    // The server requires a non-empty token but ignores one that is not JWT-shaped, so anonymous
-    // users and the long-poll send a placeholder.
-    token: token || 'anonymous',
+  _buildWSAuthPayload = (): WSAuthMessage & { products: string[] } => ({
+    // The server requires a non-empty token but ignores one that is not JWT-shaped, so the
+    // long-poll sends a placeholder. The WebSocket sends its own.
+    token: 'anonymous',
     // `connect()` rejects before reaching this when `_user` is unset.
     user_details: this._user as ConnectUserDetailsRequest,
     // Without 'chat' the server treats the connection as video-only and drops chat events and

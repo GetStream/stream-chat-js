@@ -185,11 +185,18 @@ describe('client.wsConnection configuration', () => {
       expect(client.wsConnection.config.pingIntervalMs).toBe(1_000);
     });
 
-    it('leaves connectTimeoutMs unbounded, which the tests rely on', () => {
+    it('leaves a small connectTimeoutMs alone, which the tests rely on', () => {
       client.wsConnection.updateConfig({ connectTimeoutMs: 20 });
 
       expect(client.wsConnection.config.connectTimeoutMs).toBe(20);
     });
+
+    it('floors connectTimeoutMs above zero, which the socket would read as no limit', () => {
+      client.wsConnection.updateConfig({ connectTimeoutMs: 0 });
+
+      expect(client.wsConnection.config.connectTimeoutMs).toBe(1);
+    });
+
     it('floors the offline notification delay at zero', () => {
       // Zero is legitimate — hold nothing back — so the floor only rejects a negative delay.
       client.config.set({

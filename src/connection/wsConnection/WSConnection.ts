@@ -61,6 +61,7 @@ export class WSConnection extends WithSubscriptions {
   private readonly configController: ConfigController<WSConnectionConfig>;
   /** Out-of-range values already warned about, so a bad setting is reported once per value. */
   private warnedClamps = new Map<string, number>();
+  /** Set while a socket that was up and then refused for good waits to be reopened. */
   private stopWatchingForReopen?: () => void;
 
   constructor({ client }: { client: StreamChat }) {
@@ -79,14 +80,10 @@ export class WSConnection extends WithSubscriptions {
           ({ isOnline }) => {
             // `undefined` is unknown, not offline.
             if (typeof isOnline !== 'boolean') return;
-            // A socket told it is offline holds its redial until told otherwise, which a reporter
-            // that only repeats the socket's own status never would.
-            if (client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter) {
-              return;
-            }
             // Network status is an accelerator, not a precondition: "offline" only has a live
             // connection checked. A socket that is down keeps dialling, so a wrong report cannot
-            // keep the client from connecting.
+            // keep the client from connecting, and neither can the default reporter, which
+            // repeats the socket's own status.
             onStatusChange(isOnline || !this.isHealthy);
           },
         ),
@@ -173,8 +170,8 @@ export class WSConnection extends WithSubscriptions {
   }
 
   /**
-   * Routes the device's network status to {@link fallback} once set. The socket follows it through
-   * {@link networkMonitor}.
+   * Routes the device's network status to {@link fallback} once set, and reopens a refused socket
+   * when the network returns. The socket follows the network through {@link networkMonitor}.
    */
   public registerSubscriptions = (): Unsubscribe => {
     if (!this.hasSubscriptions) {
@@ -186,6 +183,9 @@ export class WSConnection extends WithSubscriptions {
             // connection on hosts with no reporter.
             if (typeof isOnline !== 'boolean') return;
             this.fallback?._applyNetworkStatus(isOnline);
+            // Read from the device's status itself: the monitor is told "online" for as long as
+            // the socket is down, so it has no edge to report when the network returns.
+            if (isOnline && this.stopWatchingForReopen) this.reopen();
           },
         ),
       );
@@ -233,9 +233,8 @@ export class WSConnection extends WithSubscriptions {
     try {
       return await next.connect(timeout);
     } catch (error) {
-      // Closed on purpose while connecting: nothing to fall back from, and whoever waits for a
-      // connection ID keeps waiting for the next socket.
-      if (next.isDisconnected) throw error;
+      // Replaced or closed since: this attempt has no say over the connection any more.
+      if (this.connection !== next || next.isDisconnected) throw error;
 
       // Fall back only on a WS/network error, and not when the device is offline. The socket-mirroring
       // default reporter's "offline" only means the socket is down, so it is ignored.
@@ -305,22 +304,8 @@ export class WSConnection extends WithSubscriptions {
    * @internal
    */
   _watchForReopen(): void {
-    if (this.stopWatchingForReopen) return;
-
-    // Subscribing can report the current status: only what comes after it is a change.
-    let isWatching = false;
-    const reopen = () => {
-      if (isWatching) this.reopen();
-    };
-    const stopStatus = this.networkMonitor.subscribe((isOnline) => {
-      if (isOnline) reopen();
-    });
-    const stopForeground = this.networkMonitor.onForeground(reopen);
-    isWatching = true;
-    this.stopWatchingForReopen = () => {
-      stopStatus();
-      stopForeground();
-    };
+    // The network's return is heard by the subscription of `registerSubscriptions`.
+    this.stopWatchingForReopen ??= this.networkMonitor.onForeground(() => this.reopen());
   }
 
   private stopReopenWatch(): void {

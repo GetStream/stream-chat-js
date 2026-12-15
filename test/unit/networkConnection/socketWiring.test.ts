@@ -224,11 +224,12 @@ describe('socket ↔ network wiring', () => {
     it('clears the connection id when going down', () => {
       // The id is dead the moment the socket is. This object outlives every socket it wraps, so if
       // it did not clear here nothing would, and `api-client` would keep sending a closed id.
-      connection.connectionID = 'conn-2';
-      markSocketUp(connection);
+      markSocketUp(connection, 'conn-2');
+      expect(client.connectionIdManager.connectionId).toBe('conn-2');
+
       markSocketDown(connection);
 
-      expect(client.wsConnection.state.getLatestValue().connectionId).toBeUndefined();
+      expect(client.connectionIdManager.connectionId).toBeUndefined();
     });
 
     it('does not stamp a timestamp for a repeated identical status', () => {

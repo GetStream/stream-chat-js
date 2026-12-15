@@ -122,7 +122,7 @@ describe('client.wsConnection', () => {
       expect(heard).toEqual([true]);
     });
 
-    it('does not pass on the default reporter, which only repeats the socket status', () => {
+    it('never passes on the "offline" of the default reporter, which only repeats the socket status', () => {
       // A socket told it is offline holds its redial until told otherwise. Fed its own status, it
       // would wait for itself.
       expect(client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter).toBe(
@@ -138,8 +138,21 @@ describe('client.wsConnection', () => {
       stop();
 
       expect(client.networkConnection.isOnline).toBe(false);
-      expect(heard).toEqual([]);
-      expect(client.wsConnection.networkMonitor.isOnline).toBeUndefined();
+      expect(heard).toEqual([true]);
+    });
+
+    it('passes on a status set by hand while the default reporter is installed', () => {
+      // The documented path for a host with no listener to install.
+      const heard: (boolean | undefined)[] = [];
+      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
+        heard.push(isOnline),
+      );
+
+      client.wsConnection._setStatus({ isHealthy: true });
+      client.networkConnection.setStatus(false);
+      stop();
+
+      expect(heard).toEqual([true, false]);
     });
 
     it('routes network status to the long-poll once switched to it', () => {

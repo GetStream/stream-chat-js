@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CoordinatorSocketError } from '@stream-io/ws/coordinator';
 import { StreamChat } from '../../src';
 import { isWSFailure } from '../../src/errors';
-import { toWSConnectError } from '../../src/connection';
 import { FakeWebSocket, tokenFor } from './test-utils/FakeWebSocket';
 import type { APIError } from '../../src/errors';
 import type { Event } from '../../src';
@@ -128,6 +127,23 @@ describe('connection', () => {
       await connected(provider);
 
       expect(provider).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('an auth frame that cannot be sent', () => {
+    it('dials again', async () => {
+      vi.useFakeTimers();
+      FakeWebSocket.sendThrows = true;
+      const client = newClient();
+      const connecting = client.connectUser(USER, tokenFor('amin'));
+      await vi.advanceTimersByTimeAsync(100);
+      expect(client.wsConnection.isHealthy).toBe(false);
+
+      FakeWebSocket.sendThrows = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await expect(connecting).resolves.toMatchObject({ type: 'connection.ok' });
+      expect(FakeWebSocket.instances.length).toBeGreaterThan(1);
     });
   });
 
@@ -443,6 +459,20 @@ describe('connection', () => {
       expect(FakeWebSocket.instances).toHaveLength(2);
     });
 
+    it('opens a new connection when the network returns after the socket gave up', async () => {
+      vi.useFakeTimers();
+      const { client, socket } = await connected();
+      socket.refuse(40, 401, 'token expired');
+      await vi.advanceTimersByTimeAsync(1000);
+
+      client.networkConnection.setStatus(false);
+      client.networkConnection.setStatus(true);
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      expect(client.wsConnection.isHealthy).toBe(true);
+    });
+
     it('does not reopen a connection the user closed', async () => {
       vi.useFakeTimers();
       const { client, socket } = await connected();
@@ -635,6 +665,39 @@ describe('connection', () => {
       await expect(client.wsPromise).resolves.toBeUndefined();
     });
 
+    it('reports a timeout as a WebSocket failure even when the server kept refusing, and keeps dialling', async () => {
+      // The socket is still trying: only a refusal it gave up on is not a WebSocket failure.
+      vi.useFakeTimers();
+      FakeWebSocket.install('open');
+      const client = newClient();
+      client.config.set({ client: { persistUserOnConnectionFailure: true } });
+      client.wsConnection.updateConfig({ connectTimeoutMs: 2_000 });
+      const outcome = client
+        .connectUser(USER, tokenFor('amin'))
+        .catch((error: APIError) => error);
+
+      const refused = new Set<FakeWebSocket>();
+      for (let elapsed = 0; elapsed < 2_000; elapsed += 50) {
+        await vi.advanceTimersByTimeAsync(50);
+        const socket = FakeWebSocket.last;
+        if (!refused.has(socket)) {
+          refused.add(socket);
+          socket.refuse(99, 503, 'try later');
+        }
+      }
+      const error = (await outcome) as APIError;
+
+      expect(JSON.parse(error.message)).toMatchObject({
+        isWSFailure: true,
+        message: 'initial WS connection could not be established',
+      });
+      expect(refused.size).toBeGreaterThan(1);
+
+      FakeWebSocket.behavior = 'accept';
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(client.wsConnection.isHealthy).toBe(true);
+    });
+
     it('stops the socket when the user is not kept', async () => {
       vi.useFakeTimers();
       FakeWebSocket.install('refuse');
@@ -665,6 +728,29 @@ describe('connection', () => {
       expect(client.wsConnection.isHealthy).toBe(false);
     });
 
+    it('keeps connectUser pending past the connect timeout when closed mid-handshake', async () => {
+      // An app that goes to the background mid-handshake and returns later than the timeout.
+      vi.useFakeTimers();
+      FakeWebSocket.install('open');
+      const client = newClient();
+      let outcome = 'pending';
+      const connecting = client.connectUser(USER, tokenFor('amin'));
+      connecting.then(
+        () => (outcome = 'resolved'),
+        () => (outcome = 'rejected'),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+
+      await client.closeConnection();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(outcome).toBe('pending');
+      expect(client.userId).toBe('amin');
+
+      FakeWebSocket.behavior = 'accept';
+      await client.openConnection();
+      await expect(connecting).resolves.toMatchObject({ type: 'connection.ok' });
+    });
+
     it('reopens in the same tick as a close that interrupted a connect', async () => {
       FakeWebSocket.install('open');
       const client = newClient();
@@ -689,42 +775,6 @@ describe('connection', () => {
       expect(FakeWebSocket.last).not.toBe(socket);
       expect(client.connectionIdManager.connectionId).toBe('conn-2');
       expect(client.wsConnection.isHealthy).toBe(true);
-    });
-  });
-
-  describe('toWSConnectError', () => {
-    it('reports a refusal as not a WebSocket failure', () => {
-      const error = toWSConnectError(
-        new CoordinatorSocketError('refused', 'refused (code 5)', {
-          code: 5,
-          statusCode: 403,
-        }),
-      );
-
-      expect(JSON.parse(error.message)).toEqual({
-        code: 5,
-        isWSFailure: false,
-        message: 'refused (code 5)',
-        StatusCode: 403,
-      });
-    });
-
-    it('reports a timeout after a refusal with the refusal', () => {
-      const error = toWSConnectError(
-        new CoordinatorSocketError('handshake-timeout', 'timed out', {
-          cause: new CoordinatorSocketError('refused', 'busy', {
-            code: 9,
-            statusCode: 429,
-          }),
-        }),
-      );
-
-      expect(JSON.parse(error.message)).toMatchObject({ code: 9, isWSFailure: false });
-    });
-
-    it('passes on what is not the socket error', () => {
-      const error = new Error('else');
-      expect(toWSConnectError(error)).toBe(error);
     });
   });
 });

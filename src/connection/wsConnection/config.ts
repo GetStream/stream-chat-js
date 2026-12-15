@@ -14,15 +14,18 @@ export const DEFAULT_WS_CONNECTION_CONFIG: WSConnectionConfig = deepFreezeConfig
 /**
  * Bounds applied to the timing knobs by {@link clampWSConnectionConfig}. A ping interval above its
  * max, or a grace period below its min, makes the socket fail by itself, which looks like a random
- * disconnect. The other bounds reject nonsense values. `connectTimeoutMs` is unbounded: every value
- * is a legitimate trade-off.
+ * disconnect. The other bounds reject nonsense values. `connectTimeoutMs` only has a floor: every
+ * positive value is a legitimate trade-off.
  */
 export const WS_CONNECTION_CONFIG_BOUNDS: {
   [Key in
+    | 'connectTimeoutMs'
     | 'healthCheckGracePeriodMs'
     | 'offlineNotificationDisplayDelayMs'
     | 'pingIntervalMs']: { max?: number; min: number };
 } = {
+  /** The socket reads zero and below as "no limit", where this SDK has always timed out at once. */
+  connectTimeoutMs: { min: 1 },
   /** Zero would put the connection check on the next ping's due time and kill a healthy socket. */
   healthCheckGracePeriodMs: { min: 1_000 },
   /** Zero holds nothing back; the floor only rejects a negative delay. */
