@@ -426,6 +426,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
                 {
                   last_read: ownReads?.last_read ?? 0,
                   last_read_message_id: ownReads?.last_read_message_id,
+                  soft_unread: ownReads?.soft_unread,
                   unread_messages: unreadCount,
                   // `client.user` is `ClientUser` (all optional but `id`), so the cast holds only
                   // after connect. `blocked_user_ids` is supplied because the connect payload
@@ -683,6 +684,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
             {
               last_read,
               last_read_message_id,
+              soft_unread:
+                this.client.channelManager.get(cid)?.state.read[user.id]?.soft_unread,
               unread_messages: overriddenUnreadMessages,
               user,
             },
@@ -692,6 +695,46 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     return [];
+  };
+
+  /**
+   * Stores the current user's read row as the channel holds it after a soft unread mark or clear,
+   * including its `soft_unread` flag. Neither event moves the read position, so the row is taken
+   * from the channel rather than from the event.
+   *
+   * @param payload.event - The WS event we are trying to process.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public handleSoftUnread = async ({
+    event,
+    execute = true,
+  }: {
+    event: EventPayload<'notification.mark_unread' | 'notification.soft_unread_cleared'>;
+    execute?: boolean;
+  }) => {
+    const { cid, user } = event;
+    const ownUserId = this.client.userId;
+    if (!cid || !ownUserId || user?.id !== ownUserId) return [];
+
+    const ownRead = this.client.channelManager.get(cid)?.state.read[ownUserId];
+    if (!ownRead) return [];
+
+    return await this.queriesWithChannelGuard({ event, execute }, (executeOverride) =>
+      this.upsertReads({
+        cid,
+        execute: executeOverride,
+        reads: [
+          {
+            last_read: ownRead.last_read,
+            last_read_message_id: ownRead.last_read_message_id,
+            soft_unread: ownRead.soft_unread,
+            unread_messages: ownRead.unread_messages,
+            user: ownRead.user,
+          },
+        ],
+      }),
+    );
   };
 
   /**
@@ -924,6 +967,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
             {
               last_read: ownReads?.last_read ?? 0,
               last_read_message_id: ownReads?.last_read_message_id,
+              soft_unread: ownReads?.soft_unread,
               unread_messages: unreadCount,
               user: {
                 ...ownUser,
@@ -1111,10 +1155,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
       // The DB stores channel reads only. A thread mark unread carries the thread's count and read
       // time (and `thread_id` but no `thread`), which must not land on the channel's row.
       if (event.thread_id) return [];
-      // A mark without a message moves no read position and leaves the count at 0; the DB has no
-      // column for its flag yet, so there is nothing to store.
-      if (event.soft_unread) return [];
+      if (event.soft_unread) return this.handleSoftUnread({ event, execute });
       return this.handleRead({ event, execute });
+    }
+
+    if (type === 'notification.soft_unread_cleared') {
+      return this.handleSoftUnread({ event, execute });
     }
 
     if (type.startsWith('member.')) {

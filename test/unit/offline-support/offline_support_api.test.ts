@@ -5,6 +5,7 @@ import {
   ChannelManager,
   StreamChat,
   Event,
+  EventPayload,
   Channel,
   ChannelMemberResponse,
   ChannelResponse,
@@ -736,6 +737,49 @@ describe('OfflineSupportApi', () => {
           expect(result).toEqual(mockQueries);
         });
 
+        it('stores the soft unread flag the channel holds after handling the message', async () => {
+          const channel = client.channelManager.get(baseEvent.cid as string) as Channel;
+          channel._handleChannelEvent({
+            cid: baseEvent.cid,
+            soft_unread: true,
+            type: 'notification.mark_unread',
+            unread_messages: 0,
+            user: client.user,
+          } as Event);
+
+          await offlineDb.handleNewMessage({ event: baseEvent, execute: false });
+          expect(offlineDb.upsertReads).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              reads: [expect.objectContaining({ soft_unread: true })],
+            }),
+          );
+
+          // A message counted for the user drops the flag in the channel before the DB write runs.
+          const newMessageEvent = {
+            ...baseEvent,
+            message: {
+              ...baseEvent.message,
+              created_at: convertDateToTimestamp('2030-01-01T00:00:00Z'),
+              user: baseEvent.user,
+            },
+            type: 'message.new',
+          } as Event;
+          channel._handleChannelEvent(newMessageEvent);
+          expect(channel.state.softUnread).toBe(false);
+
+          await offlineDb.handleNewMessage({
+            event: newMessageEvent as EventPayload<'message.new'>,
+            execute: false,
+          });
+          expect(offlineDb.upsertReads).toHaveBeenLastCalledWith(
+            expect.objectContaining({
+              reads: [
+                expect.objectContaining({ soft_unread: false, unread_messages: 1 }),
+              ],
+            }),
+          );
+        });
+
         it('should not call upsertReads if event.user is the same as client user', async () => {
           const eventWithSameUser = { ...baseEvent, user: client.user };
 
@@ -1382,6 +1426,60 @@ describe('OfflineSupportApi', () => {
           );
         });
 
+        describe('soft unread flag', () => {
+          const ownReadEvent = (type: string) =>
+            ({
+              ...readEvent,
+              cid: baseEvent.cid,
+              created_at: convertDateToTimestamp('2031-01-01T00:00:00Z'),
+              last_read_at: convertDateToTimestamp('2031-01-01T00:00:00Z'),
+              type,
+              unread_messages: 1,
+              user: client.user,
+            }) as Event;
+
+          beforeEach(() => {
+            const channel = client.channelManager.get(baseEvent.cid as string) as Channel;
+            channel._handleChannelEvent({
+              cid: baseEvent.cid,
+              created_at: convertDateToTimestamp('2030-01-01T00:00:00Z'),
+              soft_unread: true,
+              type: 'notification.mark_unread',
+              unread_messages: 0,
+              user: client.user,
+            } as Event);
+          });
+
+          it.each([
+            ['message.read', false],
+            ['notification.mark_read', false],
+            ['notification.mark_unread', false],
+            ['message.read_locally', true],
+          ])(
+            'stores the flag the channel holds after %s: %s',
+            async (type, softUnread) => {
+              const channel = client.channelManager.get(
+                baseEvent.cid as string,
+              ) as Channel;
+              const event = ownReadEvent(type);
+              // The client hands an event to its channel before the offline DB.
+              channel._handleChannelEvent(event);
+
+              await offlineDb.handleRead({ event });
+
+              const [{ reads }] = offlineDb.upsertReads.mock.calls[0];
+              expect(reads[0].soft_unread).toBe(softUnread);
+            },
+          );
+
+          it('stores no flag for a channel the client has not loaded', async () => {
+            await offlineDb.handleRead({ event: readEvent });
+
+            const [{ reads }] = offlineDb.upsertReads.mock.calls[0];
+            expect(reads[0].soft_unread).toBeUndefined();
+          });
+        });
+
         it('returns empty array if user is missing', async () => {
           const result = await offlineDb.handleRead({
             event: { ...readEvent, user: undefined },
@@ -1409,6 +1507,97 @@ describe('OfflineSupportApi', () => {
           await expect(offlineDb.handleRead({ event: baseEvent })).rejects.toThrow(
             'Upserting reads failed.',
           );
+        });
+      });
+
+      describe('handleSoftUnread', () => {
+        let channel: Channel;
+        let softMarkEvent: Event;
+
+        beforeEach(() => {
+          offlineDb.upsertReads.mockResolvedValue([['UPSERT read']]);
+          channel = client.channelManager.get(baseEvent.cid as string) as Channel;
+          softMarkEvent = {
+            cid: baseEvent.cid,
+            created_at: convertDateToTimestamp('2030-01-01T00:00:00Z'),
+            soft_unread: true,
+            type: 'notification.mark_unread',
+            unread_messages: 0,
+            user: client.user,
+          } as Event;
+        });
+
+        afterEach(() => {
+          vi.resetAllMocks();
+        });
+
+        it('stores the flag with the read position the channel holds, not the event time', async () => {
+          channel._handleChannelEvent(softMarkEvent);
+
+          await offlineDb.handleSoftUnread({
+            event: softMarkEvent as EventPayload<'notification.mark_unread'>,
+          });
+
+          expect(offlineDb.upsertReads).toHaveBeenCalledWith({
+            cid: baseEvent.cid,
+            execute: true,
+            reads: [
+              {
+                last_read: readResponse.last_read,
+                last_read_message_id: readResponse.last_read_message_id,
+                soft_unread: true,
+                unread_messages: readResponse.unread_messages,
+                user: softMarkEvent.user,
+              },
+            ],
+          });
+        });
+
+        it('stores the cleared flag on notification.soft_unread_cleared', async () => {
+          channel._handleChannelEvent(softMarkEvent);
+          const clearedEvent = {
+            cid: baseEvent.cid,
+            type: 'notification.soft_unread_cleared',
+            user: client.user,
+          } as Event;
+          channel._handleChannelEvent(clearedEvent);
+
+          await offlineDb.handleSoftUnread({
+            event: clearedEvent as EventPayload<'notification.soft_unread_cleared'>,
+          });
+
+          expect(offlineDb.upsertReads).toHaveBeenCalledWith(
+            expect.objectContaining({
+              reads: [
+                expect.objectContaining({
+                  last_read: readResponse.last_read,
+                  soft_unread: false,
+                }),
+              ],
+            }),
+          );
+        });
+
+        it('stores nothing for another user, an unknown channel or a channel without an own row', async () => {
+          await offlineDb.handleSoftUnread({
+            event: {
+              ...softMarkEvent,
+              user: { id: 'someone-else' },
+            } as EventPayload<'notification.mark_unread'>,
+          });
+          await offlineDb.handleSoftUnread({
+            event: {
+              ...softMarkEvent,
+              cid: 'messaging:unknown',
+            } as EventPayload<'notification.mark_unread'>,
+          });
+          channel.state.read = {};
+          const result = await offlineDb.handleSoftUnread({
+            event: softMarkEvent as EventPayload<'notification.mark_unread'>,
+          });
+
+          expect(result).toEqual([]);
+          expect(offlineDb.upsertReads).not.toHaveBeenCalled();
         });
       });
 
@@ -2294,21 +2483,27 @@ describe('OfflineSupportApi', () => {
           },
         );
 
-        it('skips a mark unread without a message, keeping the stored read position', async () => {
-          // A soft mark may leave `last_read_at` out; storing it would move `last_read` to the
-          // event's time.
-          const event = {
-            ...dummyEvent,
-            type: 'notification.mark_unread',
-            soft_unread: true,
-            unread_messages: 0,
-          } as Event;
+        it.each([
+          ['notification.mark_unread', { soft_unread: true, unread_messages: 0 }],
+          ['notification.soft_unread_cleared', {}],
+        ])(
+          'routes %s without a message to handleSoftUnread, not handleRead',
+          async (type, fields) => {
+            // A soft mark may leave `last_read_at` out, so `handleRead` would move `last_read` to
+            // the event's time.
+            offlineDb.handleSoftUnread = vi.fn().mockResolvedValue(['soft-unread']);
+            const event = { ...dummyEvent, ...fields, type } as Event;
 
-          const result = await offlineDb.handleEvent({ event });
+            const result = await offlineDb.handleEvent({ event, execute: false });
 
-          expect(result).toEqual([]);
-          expect(offlineDb.handleRead).not.toHaveBeenCalled();
-        });
+            expect(result).toEqual(['soft-unread']);
+            expect(offlineDb.handleSoftUnread).toHaveBeenCalledWith({
+              event,
+              execute: false,
+            });
+            expect(offlineDb.handleRead).not.toHaveBeenCalled();
+          },
+        );
 
         it('skips a thread mark unread, keeping the channel read row', async () => {
           // The event carries the thread's unread count and read time, which belong to the thread.
