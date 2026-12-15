@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CoordinatorSocketError } from '@stream-io/ws/coordinator';
+import { CoordinatorSocketError } from '@stream-io/ws';
 import { StreamChat } from '../../src';
 import { isWSFailure } from '../../src/errors';
 import { FakeWebSocket, tokenFor } from './test-utils/FakeWebSocket';

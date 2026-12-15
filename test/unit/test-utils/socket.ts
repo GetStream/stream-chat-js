@@ -1,9 +1,6 @@
 import { vi } from 'vitest';
 import { WSConnection } from '../../../src/connection';
-import type {
-  CoordinatorSocket,
-  CoordinatorSocketState,
-} from '@stream-io/ws/coordinator';
+import type { CoordinatorSocket, CoordinatorSocketState } from '@stream-io/ws';
 
 /** The states a `CoordinatorSocket` reports, for tests that tell a `WSConnection` of one. */
 export const socketState = {

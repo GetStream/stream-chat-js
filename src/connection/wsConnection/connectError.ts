@@ -1,4 +1,4 @@
-import { CoordinatorSocketError } from '@stream-io/ws/coordinator';
+import { CoordinatorSocketError } from '@stream-io/ws';
 
 /** The message `connect()` has always rejected with when the socket did not connect in time. */
 const CONNECT_TIMEOUT_MESSAGE = 'initial WS connection could not be established';

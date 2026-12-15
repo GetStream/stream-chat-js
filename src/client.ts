@@ -9,8 +9,8 @@ import { ChannelWatchStatus } from './channel_state';
 import { ClientState } from './client_state';
 import { UploadManager } from './uploadManager';
 import { DevToken } from './signing';
-import { NetworkMonitor, TokenManager } from '@stream-io/ws/coordinator';
-import type { NetworkStatusReporter } from '@stream-io/ws/coordinator';
+import { NetworkMonitor, TokenManager } from '@stream-io/ws';
+import type { NetworkStatusReporter } from '@stream-io/ws';
 import {
   TOKEN_MISMATCH_MESSAGE,
   toTokenError,

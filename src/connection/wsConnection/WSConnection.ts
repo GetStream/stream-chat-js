@@ -1,5 +1,5 @@
 import { StateStore } from '@stream-io/state-store';
-import { CoordinatorSocket, CoordinatorSocketError } from '@stream-io/ws/coordinator';
+import { CoordinatorSocket, CoordinatorSocketError } from '@stream-io/ws';
 import { WithSubscriptions } from '../../utils/WithSubscriptions';
 import { toWSConnectError } from './connectError';
 import { WSConnectionFallback } from './WSConnectionFallback';
@@ -11,10 +11,7 @@ import {
   DEFAULT_WS_CONNECTION_CONFIG,
   WS_CONNECTION_CONFIG_BOUNDS,
 } from './config';
-import type {
-  CoordinatorSocketConfig,
-  CoordinatorSocketState,
-} from '@stream-io/ws/coordinator';
+import type { CoordinatorSocketConfig, CoordinatorSocketState } from '@stream-io/ws';
 import type { WSConnectionConfig, WSConnectionState } from './types';
 import type { StreamChat } from '../../client';
 import type { APIError } from '../../errors';

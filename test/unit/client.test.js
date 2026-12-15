@@ -9,7 +9,7 @@ import * as utils from '../../src/utils';
 import { StreamChat } from '../../src/client';
 import { ChatApi } from '../../src/gen-imports';
 import { chatLoggerSystem } from '../../src/logger';
-import { CoordinatorSocketError } from '@stream-io/ws/coordinator';
+import { CoordinatorSocketError } from '@stream-io/ws';
 import { WSConnection } from '../../src/connection';
 import { WSFallbackConnectionState } from '../../src/connection/wsConnection/WSConnectionFallback';
 import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse';

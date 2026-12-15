@@ -478,7 +478,7 @@ These are full items in [Dead code and leftovers](#dead-code); listed here so th
 - **What:** `ws` is the documented way to run on Node < 22, but its class lacks DOM `WebSocket` members such as `dispatchEvent`.
 - **Evidence / scenario:** `{ client: { wsConnection: { webSocketImpl: WS } } }` with `import WS from 'ws'` fails with TS2322 (TS 6.0.3, `@types/ws` 8). Runtime works on Node 20.
 - **Suggested change:** Type it as a minimal constructor (`new (url: string) => Pick<WebSocket, 'onopen' | 'onclose' | 'onerror' | 'onmessage' | 'send' | 'close' | 'readyState'>`) or document the cast.
-- **Superseded:** `webSocketImpl` was removed when the socket moved to `@stream-io/ws/coordinator`, which opens the global `WebSocket`.
+- **Superseded:** `webSocketImpl` was removed when the socket moved to `@stream-io/ws`, which opens the global `WebSocket`.
 
 <a id="state-store-drop-key"></a>
 

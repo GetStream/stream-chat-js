@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { markSocketDown, markSocketUp } from '../test-utils/socket';
-import { NetworkMonitor } from '@stream-io/ws/coordinator';
+import { NetworkMonitor } from '@stream-io/ws';
 import { StreamChat } from '../../../src';
 import { WSConnection } from '../../../src/connection';
 import type { NetworkStatusReporter } from '../../../src/connection';

@@ -1,6 +1,6 @@
 import type { AxiosRequestConfig } from 'axios';
 import { AxiosError } from 'axios';
-import { TokenManager } from '@stream-io/ws/coordinator';
+import { TokenManager } from '@stream-io/ws';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { requiresConnectionId } from '../../src/api-client';
