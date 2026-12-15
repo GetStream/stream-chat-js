@@ -1,4 +1,5 @@
 import { StateStore } from '@stream-io/state-store';
+import { NetworkMonitor } from '@stream-io/ws/coordinator';
 import { WithSubscriptions } from '../../utils/WithSubscriptions';
 import { StableWSConnection } from '../../connection';
 import { WSConnectionFallback } from './WSConnectionFallback';
@@ -25,8 +26,9 @@ const logger = chatLoggerSystem.getLogger('client');
  * unreadable before `connectUser` and strand subscribers across `closeConnection()` and
  * `openConnection()`.
  *
- * It also owns the single network-status subscription, routed to the current socket. After an
- * `enableWSFallback` switch `state` and that routing describe the long-poll ({@link fallback}).
+ * It also owns {@link networkMonitor}, through which every socket follows the device's network, and
+ * the network-status subscription of the long-poll ({@link fallback}), which `state` describes after
+ * an `enableWSFallback` switch.
  */
 export class WSConnection extends WithSubscriptions {
   state: StateStore<WSConnectionState>;
@@ -49,9 +51,17 @@ export class WSConnection extends WithSubscriptions {
    * @internal
    */
   readonly client: StreamChat;
+  /**
+   * What the sockets read the device's network from: `client.networkConnection`, but for the default
+   * reporter that mirrors the socket, whose "offline" only says that the socket is down.
+   *
+   * @internal
+   */
+  readonly networkMonitor: NetworkMonitor;
   private readonly configController: ConfigController<WSConnectionConfig>;
   /** Out-of-range values already warned about, so a bad setting is reported once per value. */
   private warnedClamps = new Map<string, number>();
+  private stopWatchingForReopen?: () => void;
 
   constructor({ client }: { client: StreamChat }) {
     super();
@@ -61,6 +71,26 @@ export class WSConnection extends WithSubscriptions {
       applyAuthority: (requested) => this.applyConfigBounds(requested),
     });
     this.client = client;
+    this.networkMonitor = new NetworkMonitor({
+      logger,
+      statusReporter: (onStatusChange) =>
+        client.networkConnection.state.subscribeWithSelector(
+          ({ isOnline }) => ({ isOnline }),
+          ({ isOnline }) => {
+            // `undefined` is unknown, not offline.
+            if (typeof isOnline !== 'boolean') return;
+            // A socket told it is offline holds its redial until told otherwise, which a reporter
+            // that only repeats the socket's own status never would.
+            if (client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter) {
+              return;
+            }
+            // Network status is an accelerator, not a precondition: "offline" only has a live
+            // connection checked. A socket that is down keeps dialling, so a wrong report cannot
+            // keep the client from connecting.
+            onStatusChange(isOnline || !this.isHealthy);
+          },
+        ),
+    });
     this.state = new StateStore<WSConnectionState>({
       isHealthy: false,
       lastHealthyAt: null,
@@ -72,7 +102,7 @@ export class WSConnection extends WithSubscriptions {
     return this.configController.state;
   }
 
-  /** Read live by the socket, so an update reaches the current connection. */
+  /** Read when a socket is built: an update reaches the next `connect()`, not an open socket. */
   public get config(): Readonly<WSConnectionConfig> {
     return this.configState.getLatestValue();
   }
@@ -132,6 +162,7 @@ export class WSConnection extends WithSubscriptions {
    */
   _setStatus({ isHealthy }: { isHealthy: boolean }): boolean {
     if (this.isHealthy === isHealthy) return false;
+    if (isHealthy) this.stopReopenWatch();
 
     const now = new Date();
     this.state.partialNext(
@@ -141,17 +172,20 @@ export class WSConnection extends WithSubscriptions {
     return true;
   }
 
-  /** Routes the device's network status to the current socket, or to {@link fallback} once set. */
+  /**
+   * Routes the device's network status to {@link fallback} once set. The socket follows it through
+   * {@link networkMonitor}.
+   */
   public registerSubscriptions = (): Unsubscribe => {
     if (!this.hasSubscriptions) {
       this.addUnsubscribeFunction(
         this.client.networkConnection.state.subscribeWithSelector(
           ({ isOnline }) => ({ isOnline }),
           ({ isOnline }) => {
-            // `undefined` is unknown, not offline: acting on it would tear down a healthy socket on
-            // hosts with no reporter.
+            // `undefined` is unknown, not offline: acting on it would tear down a healthy
+            // connection on hosts with no reporter.
             if (typeof isOnline !== 'boolean') return;
-            (this.fallback ?? this.connection)?._applyNetworkStatus(isOnline);
+            this.fallback?._applyNetworkStatus(isOnline);
           },
         ),
       );
@@ -162,8 +196,7 @@ export class WSConnection extends WithSubscriptions {
   };
 
   /**
-   * Builds a fresh socket (resetting `wsID`, the failure counters and the health-check timers) and
-   * opens it, closing any previous one. A socket injected through `config.connection` (Node only) is
+   * Builds a fresh socket and opens it, closing any previous one. A socket injected through `config.connection` (Node only) is
    * reused as is. With `enableWSFallback`, a network failure switches to the long-poll
    * ({@link fallback}), which every later call connects instead.
    *
@@ -181,12 +214,11 @@ export class WSConnection extends WithSubscriptions {
     const next = this.buildConnection();
     const previous = this.connection;
 
-    // Close the socket being replaced, else it keeps reconnecting alongside the new one (only
-    // `disconnect()` sets `isDisconnected`, which `_reconnect()` checks). Safe: `openConnection()`
-    // returns early while a healthy connection exists or an attempt is in flight.
+    // Close the socket being replaced, else it keeps reconnecting alongside the new one. Safe:
+    // `openConnection()` returns early while a healthy connection exists or an attempt is in flight.
     if (previous && previous !== next) {
-      // Fire and forget: the neutralising steps (`wsID`, timers, `isDisconnected`) run synchronously.
-      // Errors are ignored since the socket is discarded either way.
+      // Fire and forget: the socket stops dialling and drops its status synchronously. Errors are
+      // ignored since the socket is discarded either way.
       void Promise.resolve(previous.disconnect()).catch((error) => {
         logger
           .withExtraTags('wsConnection')
@@ -201,6 +233,10 @@ export class WSConnection extends WithSubscriptions {
     try {
       return await next.connect(timeout);
     } catch (error) {
+      // Closed on purpose while connecting: nothing to fall back from, and whoever waits for a
+      // connection ID keeps waiting for the next socket.
+      if (next.isDisconnected) throw error;
+
       // Fall back only on a WS/network error, and not when the device is offline. The socket-mirroring
       // default reporter's "offline" only means the socket is down, so it is ignored.
       const { networkConnection } = this.client;
@@ -218,14 +254,15 @@ export class WSConnection extends WithSubscriptions {
           mode: 'longpoll',
         });
 
-        next._destroyCurrentWSConnection();
         void next.disconnect(); // close WS so no retry
         this.fallback = new WSConnectionFallback({ client: this.client });
         return await this.fallback.connect();
       }
 
-      // A failure the socket does not retry must settle the pending connection ID.
+      // A failure that is not the network's (a refused client, an unusable token) is not retried:
+      // the socket stops, and the pending connection ID is settled.
       if (!isWSFailure(error as APIError)) {
+        void next.disconnect();
         this.client.connectionIdManager.rejectConnectionId(error);
       }
       throw error;
@@ -254,6 +291,7 @@ export class WSConnection extends WithSubscriptions {
   async disconnect(timeout?: number): Promise<void> {
     // Read before the socket's `disconnect()` drops it: the long-poll's close request must carry it.
     const connectionId = this.client.connectionIdManager.connectionId;
+    this.stopReopenWatch();
     await Promise.all([
       this.connection?.disconnect(timeout),
       this.fallback?.disconnect(timeout, connectionId),
@@ -261,10 +299,52 @@ export class WSConnection extends WithSubscriptions {
   }
 
   /**
+   * Opens a new connection the next time the network or the app comes back, for a socket that was
+   * up and then refused for good. Ends with the next healthy connection or `disconnect()`.
+   *
+   * @internal
+   */
+  _watchForReopen(): void {
+    if (this.stopWatchingForReopen) return;
+
+    // Subscribing can report the current status: only what comes after it is a change.
+    let isWatching = false;
+    const reopen = () => {
+      if (isWatching) this.reopen();
+    };
+    const stopStatus = this.networkMonitor.subscribe((isOnline) => {
+      if (isOnline) reopen();
+    });
+    const stopForeground = this.networkMonitor.onForeground(reopen);
+    isWatching = true;
+    this.stopWatchingForReopen = () => {
+      stopStatus();
+      stopForeground();
+    };
+  }
+
+  private stopReopenWatch(): void {
+    this.stopWatchingForReopen?.();
+    this.stopWatchingForReopen = undefined;
+  }
+
+  private reopen(): void {
+    const { client } = this;
+    if (this.fallback || !client.userId || this.isHealthy || this.isConnecting) return;
+
+    logger
+      .withExtraTags('wsConnection')
+      .info('Reopening the WebSocket connection that was refused.');
+    // A failed attempt leaves the watch in place for the next change.
+    Promise.resolve(client.openConnection()).catch(() => undefined);
+  }
+
+  /**
    * @deprecated Use `client.networkConnection.setStatus(isOnline)` or
    *   `client.networkConnection.setStatusReporter(…)` instead.
    */
   onlineStatusChanged(event: Event): void {
-    this.connection?.onlineStatusChanged(event);
+    if (event.type === 'offline') this.networkMonitor.setStatus(false);
+    else if (event.type === 'online') this.networkMonitor.setStatus(true);
   }
 }

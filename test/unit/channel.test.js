@@ -1,4 +1,5 @@
 import { generateChannel } from './test-utils/generateChannel';
+import { markSocketDown, markSocketUp } from './test-utils/socket';
 import { generateMember } from './test-utils/generateMember';
 import { generateMsg } from './test-utils/generateMessage';
 import { generateUser } from './test-utils/generateUser';
@@ -447,8 +448,8 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	const socketDown = () => {
 		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
 		client.wsConnection.connection = socket;
-		socket._setHealth(true);
-		socket._setHealth(false);
+		markSocketUp(socket);
+		markSocketDown(socket);
 		return socket;
 	};
 
@@ -664,7 +665,7 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 		const connection = new StableWSConnection({ wsConnection: client.wsConnection });
 		connection.isHealthy = true;
 
-		connection._setHealth(false);
+		markSocketDown(connection);
 
 		expect(sweep).toHaveBeenCalledTimes(1);
 	});

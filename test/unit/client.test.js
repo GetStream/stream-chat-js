@@ -1,4 +1,6 @@
 import sinon from 'sinon';
+import { markSocketDown, markSocketUp } from './test-utils/socket';
+import { tokenFor } from './test-utils/FakeWebSocket';
 import { CanceledError } from 'axios';
 import { generateMsg } from './test-utils/generateMessage';
 import { getClientWithUser } from './test-utils/getClient';
@@ -545,7 +547,7 @@ describe('Client openConnection', () => {
 		// `isConnecting` has to flip synchronously — that is what the second `openConnection()`
 		// call reads to decide it should hand back the in-flight promise.
 		sinon.stub(StableWSConnection.prototype, 'connect').callsFake(function () {
-			this.isConnecting = true;
+			Object.defineProperty(this, 'isConnecting', { configurable: true, value: true });
 			return new Promise((resolve) => {
 				setTimeout(() => {
 					resolve({
@@ -617,11 +619,8 @@ describe('Client watching requests across close/reopen', () => {
 	const setup = () => {
 		HeldWebSocket.instances = [];
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		client.wsConnection.updateConfig({ webSocketImpl: HeldWebSocket });
-		client.tokenManager.getToken = () => 'mock-token';
-		client.tokenManager.tokenReady = () => Promise.resolve();
-		client.tokenManager.loadToken = () => Promise.resolve('mock-token');
-		client._setToken = () => Promise.resolve('mock-token');
+		vi.stubGlobal('WebSocket', HeldWebSocket);
+		client.tokenManager.getToken = () => tokenFor('user');
 
 		// stubbed below _doRequest so the connection-id gate itself still runs
 		const request = vi
@@ -637,7 +636,7 @@ describe('Client watching requests across close/reopen', () => {
 	it('finishes an in-flight watching request against the reopened socket', async () => {
 		const { client, request } = setup();
 
-		const connecting = client.connectUser({ id: 'user' }, 'mock-token').then(
+		const connecting = client.connectUser({ id: 'user' }, tokenFor('user')).then(
 			() => 'resolved',
 			(error) => 'rejected: ' + error.message,
 		);
@@ -668,7 +667,7 @@ describe('Client watching requests across close/reopen', () => {
 	it('rejects an in-flight watching request on disconnectUser', async () => {
 		const { client, request } = setup();
 
-		client.connectUser({ id: 'user' }, 'mock-token').catch(() => {});
+		client.connectUser({ id: 'user' }, tokenFor('user')).catch(() => {});
 		await flush();
 		const query = client.queryChannels().then(
 			() => 'resolved',
@@ -1012,13 +1011,13 @@ describe('Client connectUser', () => {
 	it('drops the connection id when the socket goes down', () => {
 		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
 		client.wsConnection.connection = socket;
-		socket._setHealth(true);
+		markSocketUp(socket);
 		client.connectionIdManager.resolveConnectionId('ID');
 		expect(client.connectionIdManager.connectionId).to.equal('ID');
 
 		// The server keys watches by this id and rejects a request carrying one it has closed, so a
 		// value here always names a connection the server still holds.
-		socket._setHealth(false);
+		markSocketDown(socket);
 		expect(client.wsConnection.isHealthy).to.be.false;
 		expect(client.connectionIdManager.connectionId).to.equal(undefined);
 	});
@@ -3507,7 +3506,6 @@ describe('Client WSFallback', () => {
 	it('should route network status to the long-poll', async () => {
 		fakeLongPoll();
 		await client.connectUser({ id: 'amin' }, userToken);
-		const socketApply = vi.spyOn(client.wsConnection.connection, '_applyNetworkStatus');
 		client.networkConnection.setStatusReporter(null);
 
 		client.networkConnection.setStatus(false);
@@ -3521,7 +3519,6 @@ describe('Client WSFallback', () => {
 			),
 		);
 		expect(client.wsConnection.isHealthy).toBe(true);
-		expect(socketApply).not.toHaveBeenCalled();
 	});
 
 	it('should report the long-poll connect as in flight', async () => {

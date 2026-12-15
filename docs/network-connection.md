@@ -221,7 +221,6 @@ client.config.set({
       pingIntervalMs: 25000, // how often a health-check ping goes out — 25s is also the maximum
       healthCheckGracePeriodMs: 10000, // extra room before the socket is declared dead
       offlineNotificationDisplayDelayMs: 5000, // how long a UI holds a drop before reporting it
-      webSocketImpl: WebSocket, // for hosts with no usable global
       urlParams: new URLSearchParams({}), // extra query parameters on the WebSocket URL
     },
   },
@@ -262,7 +261,7 @@ held a drop for five seconds. Subscribe to whichever store you mean instead.
 | `NetworkStatusListenerRegistrar`, `statusListenerRegistrar` | `NetworkStatusReporter`, `statusReporter`                                        |
 | `client.threads.state.lastConnectionDropAt`                 | `client.wsConnection.state.lastUnhealthyAt`                                      |
 | `client.defaultWSTimeout = 5000`                            | `client.config.set({ client: { wsConnection: { connectTimeoutMs: 5000 } } })`    |
-| `new StreamChat(key, { WebSocketImpl, wsUrlParams })`       | `wsConnection` config: `webSocketImpl`, `urlParams`                              |
+| `new StreamChat(key, { WebSocketImpl, wsUrlParams })`       | `wsConnection` config: `urlParams`; the socket is always the global `WebSocket`  |
 | `new StreamChat(key, { enableWSFallback: true })`           | `wsConnection` config: `enableWSFallback`                                        |
 | `client.on('transport.changed', …)`                         | `client.on('connection.fallback_activated', …)`; same `mode: 'longpoll'` payload |
 | `client.defaultWSTimeoutWithFallback`                       | gone; the switch waits `connectTimeoutMs`                                        |

@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FakeWebSocket, tokenFor } from '../test-utils/FakeWebSocket';
+import { markSocketUp } from '../test-utils/socket';
 import { StreamChat } from '../../../src';
 import { StableWSConnection } from '../../../src/connection';
 import {
@@ -11,6 +13,10 @@ describe('client.wsConnection', () => {
 
   beforeEach(() => {
     client = new StreamChat('api-key');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
   describe('existing before the first connect', () => {
@@ -63,7 +69,7 @@ describe('client.wsConnection', () => {
       expect(client.wsConnection).toBe(wrapper);
       expect(client.wsConnection.state).toBe(store);
 
-      client.wsConnection.connection?._setHealth(true);
+      markSocketUp(client.wsConnection.connection as StableWSConnection);
       expect(onChange).toHaveBeenCalledTimes(1);
       expect(client.wsConnection.isHealthy).toBe(true);
     });
@@ -72,7 +78,7 @@ describe('client.wsConnection', () => {
       client.wsConnection.connection = new StableWSConnection({
         wsConnection: client.wsConnection,
       });
-      client.wsConnection.connection._setHealth(true);
+      markSocketUp(client.wsConnection.connection as StableWSConnection);
 
       // A replacement socket starts internally down. If `isOnline` read the socket we would
       // report a regression to `false` here, having never gone down.
@@ -85,24 +91,55 @@ describe('client.wsConnection', () => {
   });
 
   describe('owning the network subscription', () => {
-    it('routes network status to the current socket, not a replaced one', () => {
-      // The subscription lives here rather than on the socket because `client.connect()`
-      // overwrites `connection` *without* disconnecting the previous one. Held per socket, the old
-      // subscription would survive and a dead socket would keep reacting to network-online by
-      // calling `_reconnect()` on itself.
-      const stale = new StableWSConnection({ wsConnection: client.wsConnection });
-      client.wsConnection.connection = stale;
+    it('passes the device network to the monitor every socket reads', () => {
+      // One monitor for the client's lifetime, so a replaced socket holds no subscription of its
+      // own to outlive it.
+      client.networkConnection.setStatusReporter(null);
+      const heard: (boolean | undefined)[] = [];
+      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
+        heard.push(isOnline),
+      );
 
-      const current = new StableWSConnection({ wsConnection: client.wsConnection });
-      client.wsConnection.connection = current;
+      client.wsConnection._setStatus({ isHealthy: true });
+      client.networkConnection.setStatus(false);
+      client.networkConnection.setStatus(true);
+      stop();
 
-      const staleApply = vi.spyOn(stale, '_applyNetworkStatus');
-      const currentApply = vi.spyOn(current, '_applyNetworkStatus');
+      expect(heard).toEqual([false, true]);
+    });
+
+    it('does not pass on "offline" while the connection is down', () => {
+      // Only a live connection is checked against it: a socket that is down keeps dialling.
+      client.networkConnection.setStatusReporter(null);
+      const heard: (boolean | undefined)[] = [];
+      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
+        heard.push(isOnline),
+      );
 
       client.networkConnection.setStatus(false);
+      stop();
 
-      expect(currentApply).toHaveBeenCalledWith(false);
-      expect(staleApply).not.toHaveBeenCalled();
+      expect(heard).toEqual([true]);
+    });
+
+    it('does not pass on the default reporter, which only repeats the socket status', () => {
+      // A socket told it is offline holds its redial until told otherwise. Fed its own status, it
+      // would wait for itself.
+      expect(client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter).toBe(
+        true,
+      );
+      const heard: (boolean | undefined)[] = [];
+      const stop = client.wsConnection.networkMonitor.subscribe((isOnline) =>
+        heard.push(isOnline),
+      );
+
+      client.wsConnection._setStatus({ isHealthy: true });
+      client.wsConnection._setStatus({ isHealthy: false });
+      stop();
+
+      expect(client.networkConnection.isOnline).toBe(false);
+      expect(heard).toEqual([]);
+      expect(client.wsConnection.networkMonitor.isOnline).toBeUndefined();
     });
 
     it('routes network status to the long-poll once switched to it', () => {
@@ -111,13 +148,11 @@ describe('client.wsConnection', () => {
       const fallback = new WSConnectionFallback({ client });
       client.wsConnection.fallback = fallback;
 
-      const socketApply = vi.spyOn(socket, '_applyNetworkStatus');
       const fallbackApply = vi.spyOn(fallback, '_applyNetworkStatus');
 
       client.networkConnection.setStatus(false);
 
       expect(fallbackApply).toHaveBeenCalledWith(false);
-      expect(socketApply).not.toHaveBeenCalled();
     });
 
     it('registers exactly one listener however many sockets come and go', () => {
@@ -137,9 +172,9 @@ describe('client.wsConnection', () => {
     });
 
     it('stops routing once unregistered', () => {
-      const connection = new StableWSConnection({ wsConnection: client.wsConnection });
-      client.wsConnection.connection = connection;
-      const apply = vi.spyOn(connection, '_applyNetworkStatus');
+      const fallback = new WSConnectionFallback({ client });
+      client.wsConnection.fallback = fallback;
+      const apply = vi.spyOn(fallback, '_applyNetworkStatus');
 
       // Ref-counted: the client registered once, so one more register needs two unregisters.
       client.wsConnection.registerSubscriptions()();
@@ -158,9 +193,9 @@ describe('client.wsConnection', () => {
     });
 
     it('builds one on connect and replaces any previous', () => {
-      // A fresh socket per connect is the existing behaviour, kept deliberately: it resets `wsID`,
-      // the failure counters and the health-check timers, and `wsID` is what makes callbacks from an
-      // abandoned socket recognisable and ignorable.
+      // A fresh socket per connect is the existing behaviour, kept deliberately: it starts from the
+      // user, token and configuration of that connect, and what an abandoned socket still receives
+      // is recognisable and ignored.
       const built = new StreamChat('api-key-build');
       vi.spyOn(StableWSConnection.prototype, 'connect').mockResolvedValue(
         undefined as never,
@@ -174,79 +209,36 @@ describe('client.wsConnection', () => {
       expect(built.wsConnection.connection).not.toBe(first);
     });
 
-    it('closes the socket it replaces, rather than abandoning it', () => {
-      // Left unclosed, the old socket kept both its timers armed and `isDisconnected` false — and
-      // `isDisconnected` is the flag `_reconnect()` checks before giving up. So it stayed live and
-      // reconnected alongside its replacement: two sockets, two ping loops, and whichever answered
-      // last winning the client's status.
-      vi.spyOn(StableWSConnection.prototype, '_connect').mockResolvedValue(
-        undefined as never,
-      );
-      vi.spyOn(StableWSConnection.prototype, '_waitForHealthy').mockResolvedValue(
-        undefined as never,
-      );
-      // Fake timers installed BEFORE anything is armed, so the socket's timers register on the fake
-      // clock. Installed afterwards, the real timers stay pending on the real clock and advancing
-      // this one proves nothing.
+    it('closes the socket it replaces, rather than abandoning it', async () => {
+      // Left unclosed, the old socket would keep dialling alongside its replacement: two sockets,
+      // two ping loops, and whichever answered last winning the client's status.
       vi.useFakeTimers();
+      FakeWebSocket.install();
       const replacing = new StreamChat('api-key-replace', {
         client: { allowServerSideConnect: true },
       });
-
-      replacing.wsConnection.connect(10);
+      await replacing.connectUser({ id: 'amin' }, tokenFor('amin'));
       const first = replacing.wsConnection.connection;
       if (!first) throw new Error('socket missing');
 
-      // The state a health-check timeout leaves behind: down, timers running, never disconnected.
-      first._setHealth(true);
-      first.scheduleNextPing();
-      first.scheduleConnectionCheck();
-      first._setHealth(false);
+      // Dropped and waiting to dial again, never disconnected.
+      FakeWebSocket.behavior = 'hold';
+      FakeWebSocket.last.drop();
       expect(first.isDisconnected).toBe(false);
 
-      const reconnect = vi.spyOn(first, '_reconnect').mockResolvedValue(undefined);
-      const send = vi.fn();
-      first.ws = { send, close: vi.fn(), readyState: 1 } as never;
-
-      replacing.wsConnection.connect(10);
+      const reopening = replacing.wsConnection.connect(10).catch(() => undefined);
 
       expect(replacing.wsConnection.connection).not.toBe(first);
-      // `isDisconnected` is what makes `_reconnect()` give up, and only `disconnect()` sets it.
       expect(first.isDisconnected).toBe(true);
 
-      // And the timers really are dead: nothing fires however far the clock is advanced. Asserted by
-      // running the clock rather than by checking the handles, because `disconnect()` cancels the
-      // timers without nulling the fields — so `healthCheckTimeoutRef` stays truthy while being a
-      // stale handle.
-      vi.advanceTimersByTime(10 * 60_000);
-      vi.useRealTimers();
+      // Only the replacement dials from here on, however far the clock is advanced.
+      await vi.advanceTimersByTimeAsync(11);
+      await reopening;
+      const dials = FakeWebSocket.instances.length;
+      await replacing.wsConnection.disconnect(0);
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
 
-      expect(reconnect).not.toHaveBeenCalled();
-      expect(send).not.toHaveBeenCalled();
-    });
-
-    it('bumps the replaced socket wsID so its in-flight callbacks are ignored', () => {
-      // `wsID` is how every callback in `StableWSConnection` recognises that it belongs to a socket
-      // that has moved on (`if (this.wsID !== wsId) return`). A frame already in flight when the
-      // socket is replaced has to land on a stale id, or a discarded socket can still drive status.
-      vi.spyOn(StableWSConnection.prototype, '_connect').mockResolvedValue(
-        undefined as never,
-      );
-      vi.spyOn(StableWSConnection.prototype, '_waitForHealthy').mockResolvedValue(
-        undefined as never,
-      );
-      const replacing = new StreamChat('api-key-wsid', {
-        client: { allowServerSideConnect: true },
-      });
-
-      replacing.wsConnection.connect(10);
-      const first = replacing.wsConnection.connection;
-      if (!first) throw new Error('socket missing');
-      const idBefore = first.wsID;
-
-      replacing.wsConnection.connect(10);
-
-      expect(first.wsID).toBeGreaterThan(idBefore);
+      expect(FakeWebSocket.instances).toHaveLength(dials);
     });
 
     it('does not close an injected socket that is being reused', () => {
@@ -298,7 +290,7 @@ describe('client.wsConnection', () => {
 
       const connection = client.wsConnection.connection;
       if (!connection) throw new Error('socket missing');
-      connection.isConnecting = true;
+      vi.spyOn(connection, 'isConnecting', 'get').mockReturnValue(true);
 
       expect(client.wsConnection.isConnecting).toBe(true);
     });
@@ -313,7 +305,7 @@ describe('client.wsConnection', () => {
       // after a backgrounded app came back.
       const socket = client.wsConnection.connection;
       if (!socket) throw new Error('socket missing');
-      socket._setHealth(true);
+      markSocketUp(socket);
 
       const dispatch = vi.spyOn(client, 'dispatchEvent');
       await client.wsConnection.disconnect(0);
@@ -372,7 +364,7 @@ describe('client.wsConnection', () => {
     it('forwards isConnecting from the long-poll once switched to it', () => {
       const connection = client.wsConnection.connection;
       if (!connection) throw new Error('socket missing');
-      connection.isConnecting = true;
+      vi.spyOn(connection, 'isConnecting', 'get').mockReturnValue(true);
       const fallback = new WSConnectionFallback({ client });
       client.wsConnection.fallback = fallback;
 
@@ -382,16 +374,16 @@ describe('client.wsConnection', () => {
       expect(client.wsConnection.isConnecting).toBe(true);
     });
 
-    it('forwards onlineStatusChanged, which React Native still calls directly', () => {
+    it('takes onlineStatusChanged, which React Native still calls directly', () => {
       // Deprecated, and must keep working for one major: `stream-chat-react-native` calls
       // `client.wsConnection.onlineStatusChanged({ type: … })` with a synthesized DOM event.
-      const connection = client.wsConnection.connection;
-      if (!connection) throw new Error('socket missing');
-      connection._setHealth(true);
+      const { networkMonitor } = client.wsConnection;
 
       client.wsConnection.onlineStatusChanged({ type: 'offline' } as Event);
+      expect(networkMonitor.isOffline).toBe(true);
 
-      expect(client.wsConnection.isHealthy).toBe(false);
+      client.wsConnection.connection?.onlineStatusChanged({ type: 'online' } as Event);
+      expect(networkMonitor.isOnline).toBe(true);
     });
   });
 
@@ -440,7 +432,6 @@ describe('client.wsConnection', () => {
       // A socket can be built before its client exists and handed one later via `setClient`,
       // which is why this path must keep working.
       const injected = new StableWSConnection({ wsConnection: client.wsConnection });
-      injected.isConnecting = false;
       injected.connect = vi.fn().mockResolvedValue({ connection_id: 'x' }) as never;
 
       const withInjected = new StreamChat('api-key-2', {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { markSocketDown, markSocketUp } from './test-utils/socket';
 import { ChannelWatchStatus, StreamChat } from '../../src';
 import { StableWSConnection } from '../../src/connection';
 import { generateChannel } from './test-utils/generateChannel';
@@ -17,8 +18,8 @@ describe('client.queryChannels and the WebSocket', () => {
   const socketDown = () => {
     const socket = new StableWSConnection({ wsConnection: client.wsConnection });
     client.wsConnection.connection = socket;
-    socket._setHealth(true);
-    socket._setHealth(false);
+    markSocketUp(socket);
+    markSocketDown(socket);
   };
 
   /** A socket that was closed deliberately, so nothing is coming. */
@@ -233,10 +234,10 @@ describe('client.queryChannels and the WebSocket', () => {
       client.connectionRecovery.registerSubscriptions();
       const socket = new StableWSConnection({ wsConnection: client.wsConnection });
       client.wsConnection.connection = socket;
-      socket._setHealth(true);
-      socket._setHealth(false);
+      markSocketUp(socket);
+      markSocketDown(socket);
       client.connectionIdManager.resolveConnectionId('back');
-      socket._setHealth(true);
+      markSocketUp(socket);
 
       await vi.waitFor(() => expect(reload).toHaveBeenCalled());
     });

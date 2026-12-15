@@ -36,8 +36,6 @@ export type WSConnectionConfig = {
    * on it; it is configuration so the UI SDKs share one value.
    */
   offlineNotificationDisplayDelayMs: number;
-  /** The `WebSocket` constructor to open the socket with. Defaults to the global one. */
-  webSocketImpl: typeof WebSocket | undefined;
   /** Extra query parameters appended to the WebSocket URL. */
   urlParams: URLSearchParams | undefined;
   /**

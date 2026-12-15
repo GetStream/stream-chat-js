@@ -516,12 +516,6 @@ const WS_CONNECTION_FIELDS: Record<keyof WSConnectionConfig, ConfigNode> = {
     kind: 'value',
     type: 'object',
   },
-  webSocketImpl: {
-    description:
-      'The `WebSocket` constructor to open the socket with, for hosts with no usable global, such as a Node process or a test wanting a fake socket. Defaults to the global `WebSocket`.',
-    kind: 'value',
-    type: 'function',
-  },
 };
 
 const CLIENT_FIELDS: Record<keyof ClientDeclarativeConfig, ConfigNode> = {

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { markSocketDown, markSocketUp } from '../test-utils/socket';
 import { StreamChat } from '../../../src';
 import { StableWSConnection } from '../../../src/connection';
 import type { NetworkStatusReporter } from '../../../src/connection';
@@ -130,14 +131,15 @@ describe('client wiring — network + ws status', () => {
       // in a circle. It terminates because the derived value can never lead: applying a status the
       // socket already holds changes nothing.
       const socket = client.wsConnection.connection as StableWSConnection;
-      const reconnect = vi.spyOn(socket, '_reconnect').mockResolvedValue(undefined);
-      socket._setHealth(true);
+      markSocketUp(socket);
 
-      socket._setHealth(false);
+      markSocketDown(socket);
 
       expect(client.networkConnection.isOnline).toBe(false);
       expect(client.wsConnection.isHealthy).toBe(false);
-      expect(reconnect).not.toHaveBeenCalled();
+      // Nothing was passed on to the monitor the socket reads: told it is offline, it would hold
+      // its redial for an `online` that only its own reconnect could bring.
+      expect(client.wsConnection.networkMonitor.isOnline).toBeUndefined();
     });
 
     it('is replaced by a real reporter, which then wins', () => {

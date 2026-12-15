@@ -1395,7 +1395,7 @@ export class StreamChat extends ChatApi {
   /**
    * Settles the connect promises after a successful reconnect, so a held `wsPromise` /
    * `setUserPromise` stops resolving against a superseded (possibly rejected) attempt. Called by
-   * `StableWSConnection._reconnect()` and `WSConnectionFallback.connect(true)`. Recovery itself
+   * `StableWSConnection` when the socket redials and `WSConnectionFallback.connect(true)`. Recovery itself
    * belongs to {@link ConnectionRecoveryManager}.
    *
    * @internal
@@ -2176,16 +2176,8 @@ export class StreamChat extends ChatApi {
   }
 
   /**
-   * The JSON-encoded WebSocket auth message, sent as the first frame once the socket opens.
-   *
-   * @private
-   */
-  _buildWSAuthMessage = () =>
-    JSON.stringify(this._buildWSAuthPayload(this.tokenManager.getToken()));
-
-  /**
-   * The auth message that {@link _buildWSAuthMessage} encodes for the WebSocket and the long-poll
-   * fallback sends as `longPoll()`'s `json` query param.
+   * The auth message: the WebSocket sends its `user_details` and `products` with the token as its
+   * first frame, and the long-poll fallback sends it as `longPoll()`'s `json` query param.
    *
    * @private
    *

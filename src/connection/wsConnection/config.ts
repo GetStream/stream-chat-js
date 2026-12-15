@@ -7,16 +7,9 @@ export const DEFAULT_WS_CONNECTION_CONFIG: WSConnectionConfig = deepFreezeConfig
   pingIntervalMs: 25 * 1000,
   healthCheckGracePeriodMs: 10 * 1000,
   offlineNotificationDisplayDelayMs: 5 * 1000,
-  webSocketImpl: undefined,
   urlParams: undefined,
   connection: undefined,
 });
-
-/**
- * Delay before reconnecting once the device reports its network is back, bypassing the randomised
- * backoff. Not zero, so the retry lands in a later task, after whatever else reacts to the same edge.
- */
-export const WS_NETWORK_RECOVERY_RETRY_MS = 10;
 
 /**
  * Bounds applied to the timing knobs by {@link clampWSConnectionConfig}. A ping interval above its
