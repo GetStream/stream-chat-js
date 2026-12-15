@@ -274,6 +274,7 @@ export interface AIVideoConfigRequest {
   ocr_severity_rules?: Array<BodyguardRule>;
   rules?: Array<AWSRekognitionRule>;
   audio_config?: AIAudioConfigRequest;
+  keyframe_config?: KeyframeConfigRequest;
 }
 
 export interface AIVideoConfigResponse {
@@ -283,6 +284,7 @@ export interface AIVideoConfigResponse {
   ocr_rules?: Array<OCRRule>;
   ocr_severity_rules?: Array<BodyguardRule>;
   audio_config?: AIAudioConfigResponse;
+  keyframe_config?: KeyframeConfigResponse;
 }
 
 export interface APIError {
@@ -710,9 +712,13 @@ export interface Attachment {
 
 export interface AttachmentTranscriptResponse {
   /**
-   * Why the recording could not be transcribed: unsupported_format, too_large, blocked_url, fetch_failed or invalid_response
+   * Why the recording could not be transcribed: too_large, unsupported_format or unavailable. Treat unknown values as unavailable
    */
   error?: string;
+  /**
+   * pending while the recording is queued for transcription, then completed (with text) or failed (with error). Transcripts stored before the status existed have none
+   */
+  status?: string;
   /**
    * Transcribed text of the recording
    */
@@ -721,6 +727,13 @@ export interface AttachmentTranscriptResponse {
    * Languages detected in the recording
    */
   languages?: Array<TranscriptLanguageResponse>;
+}
+
+export interface AutoTranslationConfig {
+  /**
+   * How auto translation picks target languages from the languages of the channel's members
+   */
+  detect_member_languages?: DetectMemberLanguagesConfig;
 }
 
 export interface AutomodDetailsResponse {
@@ -876,6 +889,10 @@ export interface BanRequest {
    * Whether to delete reactions by the banned user on other users' messages
    */
   delete_reactions?: boolean;
+  /**
+   * Feed where the ban applies, in group:id format. Cannot be combined with channel scope, shadow, IP bans or message/reaction deletion.
+   */
+  feed_fid?: string;
   /**
    * Whether to ban the user's IP address
    */
@@ -1273,6 +1290,10 @@ export interface ChannelConfigOverrides {
    * List of commands that channel supports
    */
   commands?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   chat_preferences?: ChatPreferences;
   grants?: Record<string, Array<string>>;
 }
@@ -1293,6 +1314,8 @@ export interface ChannelConfigWithInfo {
   delivery_events: boolean;
   mark_messages_pending: boolean;
   max_message_length: number;
+  message_delete_window: number;
+  message_edit_window: number;
   message_retention: string;
   mutes: boolean;
   name: string;
@@ -1343,6 +1366,10 @@ export interface ChannelConfigWithInfo {
   allowed_flag_reasons?: Array<string>;
   blocklists?: Array<BlockListOptions>;
   mark_types?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   /**
    * Sets thresholds for AI moderation
    */
@@ -2196,6 +2223,10 @@ export interface ChannelRewoundEvent {
    * The team ID
    */
   team?: string;
+  /**
+   * The channel's merged hidden created_at ranges after the rewind, every earlier rewind's included, sorted by `from`, at most 100. `to` is always hidden, `from` only when `from_inclusive` is true. Ranges only grow and events can arrive out of order, so union them with the ranges already held
+   */
+  hidden_ranges?: Array<HiddenRangeResponse>;
   channel_custom?: CustomChannelData;
   user?: UserResponseCommonFields;
 }
@@ -2560,6 +2591,10 @@ export interface ChatMessageResponse {
   mentioned_roles?: Array<string>;
   own_marks?: Array<ChatOwnMarkResponse>;
   thread_participants?: Array<UserResponse>;
+  /**
+   * User response object
+   */
+  deleted_by?: UserResponse;
   draft?: ChatDraftResponse;
   i18n?: Record<string, string>;
   image_labels?: Record<string, Array<string>>;
@@ -2788,6 +2823,10 @@ export interface ConfigOverridesRequest {
    * List of available commands
    */
   commands?: Array<string>;
+  /**
+   * Auto translation settings. Unset fields take the default on a channel type and keep the channel type's value in config overrides.
+   */
+  auto_translation?: AutoTranslationConfig;
   chat_preferences?: ChatPreferences;
   /**
    * Permission grants modifiers
@@ -3293,6 +3332,10 @@ export interface CreateDeviceRequest {
    */
   hardware_id?: string;
   /**
+   * What 'id' holds for a firebase device: 'token' (an FCM registration token, the default) or 'fid' (a Firebase Installation ID). Only firebase push providers accept 'fid'. When omitted on re-registration, the stored value is kept.
+   */
+  id_type?: 'token' | 'fid';
+  /**
    * Push provider name
    */
   push_provider_name?: string;
@@ -3743,6 +3786,17 @@ export interface DeliveryReceiptsResponse {
   enabled: boolean;
 }
 
+export interface DetectMemberLanguagesConfig {
+  /**
+   * Number of most common member languages to translate into, next to the channel's auto_translation_language. The author's language is skipped without picking another. Between 1 and 5, defaults to 2
+   */
+  max_languages?: number;
+  /**
+   * Percentage of all channel members that must have that language set for it to be picked. Between 0 and 100, defaults to 0
+   */
+  min_member_share?: number;
+}
+
 export interface DeviceResponse {
   /**
    * The date when the device was created.
@@ -3772,6 +3826,10 @@ export interface DeviceResponse {
    * Stable physical device identifier used to deduplicate pushes across push providers
    */
   hardware_id?: string;
+  /**
+   * What 'id' holds for a firebase device: 'token' (an FCM registration token) or 'fid' (a Firebase Installation ID). Omitted means 'token'.
+   */
+  id_type?: string;
   /**
    * Push provider name
    */
@@ -4870,6 +4928,21 @@ export interface HealthCheckEvent {
   me?: OwnUserResponse;
 }
 
+export interface HiddenRangeResponse {
+  /**
+   * Lower bound: the created_at of the message a rewind rewound to. Hidden only when `from_inclusive` is true
+   */
+  from: TimestampNS;
+  /**
+   * Whether a message created exactly at `from` is hidden too
+   */
+  from_inclusive: boolean;
+  /**
+   * Upper bound, always hidden: a message created after it is visible
+   */
+  to: TimestampNS;
+}
+
 export interface HideChannelRequest {
   /**
    * Whether to clear message history of the channel or not
@@ -5014,6 +5087,36 @@ export interface IntentTopicResponse {
    * Optional description used in the classification prompt; the label alone is used when empty
    */
   description?: string;
+}
+
+export interface KeyframeConfigRequest {
+  /**
+   * Stop scoring frames once one reaches the highest action the video rules can produce. The video's action is the same as scoring every frame, but its labels and per-frame results cover only the frames scored. Has no effect while a moderation rule has a video_content, video_rule or ocr_content condition, since those read the labels or text of every frame. Defaults to false
+   */
+  early_stop?: boolean;
+  /**
+   * Frames sampled per second of video for keyframe moderation. 0 or omitted uses 1.0; otherwise between 0.017 and 1.0. At most 100 frames are taken from a video, spread evenly over its length
+   */
+  frames_per_second?: number;
+  /**
+   * How sampled frames are chosen for scoring. uniform (default) scores every sampled frame; scene_change scores a sampled frame only when the scene changed, it is the first frame, or 10 s passed since the last scored frame
+   */
+  strategy?: 'uniform' | 'scene_change';
+}
+
+export interface KeyframeConfigResponse {
+  /**
+   * Stop scoring frames once one reaches the highest action the video rules can produce. The video's action is the same as scoring every frame, but its labels and per-frame results cover only the frames scored. Has no effect while a moderation rule has a video_content, video_rule or ocr_content condition, since those read the labels or text of every frame. Defaults to false
+   */
+  early_stop?: boolean;
+  /**
+   * Frames sampled per second of video for keyframe moderation. 0 or omitted uses 1.0; otherwise between 0.017 and 1.0. At most 100 frames are taken from a video, spread evenly over its length
+   */
+  frames_per_second?: number;
+  /**
+   * How sampled frames are chosen for scoring. uniform (default) scores every sampled frame; scene_change scores a sampled frame only when the scene changed, it is the first frame, or 10 s passed since the last scored frame
+   */
+  strategy?: 'uniform' | 'scene_change';
 }
 
 export interface KeyframeOCRRuleParameters {
@@ -7088,6 +7191,14 @@ export interface NotificationChannelRewoundEvent {
    * The number of unread messages in the channel
    */
   unread_count?: number;
+  /**
+   * Unread messages of the receiving member in this channel, read from the primary at delivery, after the rewind took the hidden messages out of it. Absent when unknown
+   */
+  unread_messages?: number;
+  /**
+   * The channel's merged hidden created_at ranges after the rewind, every earlier rewind's included, sorted by `from`, at most 100. `to` is always hidden, `from` only when `from_inclusive` is true. Ranges only grow and events can arrive out of order, so union them with the ranges already held
+   */
+  hidden_ranges?: Array<HiddenRangeResponse>;
   channel_custom?: CustomChannelData;
   grouped_unread_channels?: Record<string, number>;
 }
@@ -7545,6 +7656,52 @@ export interface NotificationRemovedFromChannelEvent {
    */
   team?: string;
   channel_custom?: CustomChannelData;
+  user?: UserResponseCommonFields;
+}
+
+export interface NotificationSoftUnreadClearedEvent {
+  /**
+   * Date/time of creation
+   */
+  created_at: TimestampNS;
+  custom: Record<string, any>;
+  /**
+   * The type of event: "notification.soft_unread_cleared" in this case
+   */
+  type: string;
+  /**
+   * The ID of the channel whose soft unread flag was cleared
+   */
+  channel_id?: string;
+  /**
+   * The type of the channel whose soft unread flag was cleared
+   */
+  channel_type?: string;
+  /**
+   * The CID of the channel whose soft unread flag was cleared
+   */
+  cid?: string;
+  received_at?: TimestampNS;
+  /**
+   * The total number of unread messages
+   */
+  total_unread_count?: number;
+  /**
+   * The number of unread channels
+   */
+  unread_channels?: number;
+  /**
+   * The total number of unread messages
+   */
+  unread_count?: number;
+  /**
+   * The number of unread threads
+   */
+  unread_threads?: number;
+  /**
+   * The unread channel count per unread bucket, for apps with grouped unread counts
+   */
+  grouped_unread_channels?: Record<string, number>;
   user?: UserResponseCommonFields;
 }
 
@@ -10111,6 +10268,13 @@ export interface ReadStateResponse {
   soft_unread?: boolean;
 }
 
+export interface RefreshGuestRequest {
+  /**
+   * Previous guest access token (may also be supplied in the Authorization header)
+   */
+  token?: string;
+}
+
 export interface RejectAppealRequestPayload {
   /**
    * Reason for rejecting the appeal
@@ -10986,11 +11150,19 @@ export interface SearchAllMessagesSection {
 
 export interface SearchAllRequest {
   /**
+   * Also match the query as a prefix of a member's name, so a channel without a name, such as a one-to-one conversation, can be found by who is in it. Any member's name counts, the caller's included. Defaults to false
+   */
+  channels_match_member_names?: boolean;
+  /**
    * Number of results per section, 1-30. Defaults to 10. Applies to every requested section; there is no per-section limit
    */
   limit?: number;
   /**
-   * Free-text search phrase, 1-80 characters after trimming whitespace. Required. Matched as a prefix of a user's name or username and of a channel's name, and as full-text against message text
+   * Include the first members of each result's channel, oldest first, the same members the channels section returns. Defaults to false, which returns each result's channel without members
+   */
+  messages_include_members?: boolean;
+  /**
+   * Free-text search phrase, 1-80 characters after trimming whitespace. Required. Matched as a prefix of a user's name and of a channel's name, and as full-text against message text
    */
   query?: string;
   /**
@@ -11030,7 +11202,7 @@ export interface SearchAllUsersSection {
    */
   next?: string;
   /**
-   * Users whose name or username starts with the query, in the same shape as the query users endpoint's results
+   * Users whose name starts with the query, in the same shape as the query users endpoint's results
    */
   users?: Array<FullUserResponse>;
   error?: SearchAllSectionError;
@@ -11813,6 +11985,10 @@ export interface SubmitActionResponse {
    * Present when the appeal was accepted but the entity could not be restored automatically. The moderator should restore it manually.
    */
   auto_restore_warning?: string;
+  /**
+   * ID of the review queue item the action was performed on
+   */
+  item_id?: string;
   appeal_item?: AppealItemResponse;
   item?: ReviewQueueItemResponse;
 }
@@ -12054,6 +12230,10 @@ export interface TranscribeMessageResponse {
    * Duration of the request in milliseconds
    */
   duration: string;
+  /**
+   * Represents any chat message
+   */
+  message: MessageResponse;
 }
 
 export interface TranscriptLanguageResponse {
@@ -13687,6 +13867,7 @@ export type WSClientEvent =
   | ({ type: 'notification.mutes_updated' } & NotificationMutesUpdatedEvent)
   | ({ type: 'notification.reminder_due' } & ReminderNotificationEvent)
   | ({ type: 'notification.removed_from_channel' } & NotificationRemovedFromChannelEvent)
+  | ({ type: 'notification.soft_unread_cleared' } & NotificationSoftUnreadClearedEvent)
   | ({ type: 'notification.thread_message_new' } & NotificationThreadMessageNewEvent)
   | ({ type: 'poll.closed' } & PollClosedEvent)
   | ({ type: 'poll.deleted' } & PollDeletedEvent)
@@ -13782,6 +13963,7 @@ export type WSEvent =
   | ({ type: 'notification.mutes_updated' } & NotificationMutesUpdatedEvent)
   | ({ type: 'notification.reminder_due' } & ReminderNotificationEvent)
   | ({ type: 'notification.removed_from_channel' } & NotificationRemovedFromChannelEvent)
+  | ({ type: 'notification.soft_unread_cleared' } & NotificationSoftUnreadClearedEvent)
   | ({ type: 'notification.thread_message_new' } & NotificationThreadMessageNewEvent)
   | ({ type: 'poll.closed' } & PollClosedEvent)
   | ({ type: 'poll.deleted' } & PollDeletedEvent)
