@@ -110,7 +110,7 @@ export function isErrorResponse(
  * cancel it), or the offline layer refused to send it. An error thrown by anything else, such as an
  * integrator's own request handler, is not one, even though it carries no response either.
  */
-const isTransportFailure = (error: unknown) =>
+export const isTransportFailure = (error: unknown) =>
   error instanceof OfflineError ||
   (isAxiosError(error) && !error.response && !isCancel(error));
 
