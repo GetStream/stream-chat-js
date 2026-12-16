@@ -847,7 +847,7 @@ export class ChatApi {
 
   deleteMessage(
     pathParams: { id: string },
-    request?: { hard?: boolean; delete_for_me?: boolean },
+    request?: { hard?: boolean; delete_for_me?: boolean; unless_read?: boolean },
     requestOptions?: StreamRequestOptions,
   ): Promise<StreamResponse<DeleteMessageResponse>> {
     return this.apiClient.sendRequest<DeleteMessageResponse>(
