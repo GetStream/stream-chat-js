@@ -450,6 +450,9 @@ describe('Client active channels cache', () => {
 		_setOwnUnreadCount(next) {
 			this.state.unreadCount = next;
 		},
+		_clearOwnSoftUnread() {
+			return false;
+		},
 		// the channel store tears a channel down when it is cleared
 		disconnect() {},
 	});
@@ -479,6 +482,91 @@ describe('Client active channels cache', () => {
 		});
 
 		expect(countUnreadChannels(client.channelManager.values())).to.be.equal(3);
+	});
+});
+
+describe('Client mark all read and soft unread channels', () => {
+	const user = { id: 'user' };
+	const lastRead = convertDateToTimestamp(new Date(Date.UTC(2026, 0, 1)));
+	let client;
+
+	const makeChannel = (id, ownRow) => {
+		const channel = client.channelManager.ensure({ type: 'messaging', id });
+		channel.state.read = { [user.id]: { last_read: lastRead, user, ...ownRow } };
+		return channel;
+	};
+
+	beforeEach(async () => {
+		client = await getClientWithUser(user);
+	});
+
+	it('clears the flag of every channel, also those whose count is already 0', () => {
+		const soft = makeChannel('soft', { unread_messages: 0, soft_unread: true });
+		const counted = makeChannel('counted', { unread_messages: 3 });
+		const dropSpy = vi.spyOn(client.channelManager, 'dropFromUnmatchedLists');
+
+		client.dispatchEvent({ type: 'notification.mark_read', unread_channels: 0, user });
+
+		expect(soft.state.softUnread).to.equal(false);
+		expect(soft.state.hasUnread).to.equal(false);
+		expect(counted.state.unreadCount).to.equal(0);
+		expect(dropSpy.mock.calls.map(([channel]) => channel.id).sort()).to.deep.equal([
+			'counted',
+			'soft',
+		]);
+	});
+
+	it('leaves read channels alone', () => {
+		const read = makeChannel('read', { unread_messages: 0 });
+		const dropSpy = vi.spyOn(client.channelManager, 'dropFromUnmatchedLists');
+		const before = read.state.read;
+
+		client.dispatchEvent({ type: 'notification.mark_read', unread_channels: 0, user });
+
+		expect(dropSpy).not.toHaveBeenCalled();
+		expect(read.state.read).to.equal(before);
+	});
+
+	it.each([
+		// `markChannelsRead()`: one per channel marked, with totals of a plain 0
+		['a channel read by markChannelsRead()', {}],
+		// apps with grouped unread counts: every single-channel read, with totals of a plain 0
+		[
+			'a channel read in an app with grouped unread counts',
+			{ grouped_unread_channels: { all: 1 } },
+		],
+	])('does not treat the read of %s, which names it, as mark all read', (_, extra) => {
+		const named = makeChannel('named', { unread_messages: 2 });
+		const soft = makeChannel('soft', { unread_messages: 0, soft_unread: true });
+		const counted = makeChannel('counted', { unread_messages: 3 });
+		const dropSpy = vi.spyOn(client.channelManager, 'dropFromUnmatchedLists');
+
+		client.dispatchEvent({
+			type: 'notification.mark_read',
+			cid: named.cid,
+			channel_id: named.id,
+			channel_type: named.type,
+			created_at: convertDateToTimestamp(new Date()),
+			unread_channels: 0,
+			total_unread_count: 0,
+			user,
+			...extra,
+		});
+
+		// the named channel is read by its own handler
+		expect(named.state.unreadCount).to.equal(0);
+		// the others keep what the server keeps
+		expect(soft.state.softUnread).to.equal(true);
+		expect(counted.state.unreadCount).to.equal(3);
+		expect(dropSpy).not.toHaveBeenCalled();
+	});
+
+	it('keeps the flags while channels stay unread', () => {
+		const soft = makeChannel('soft', { unread_messages: 0, soft_unread: true });
+
+		client.dispatchEvent({ type: 'notification.mark_read', unread_channels: 1, user });
+
+		expect(soft.state.softUnread).to.equal(true);
 	});
 });
 

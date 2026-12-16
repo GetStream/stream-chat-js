@@ -7664,7 +7664,7 @@ export interface NotificationSoftUnreadClearedEvent {
    * Date/time of creation
    */
   created_at: TimestampNS;
-  custom: Record<string, any>;
+  custom: CustomEventData;
   /**
    * The type of event: "notification.soft_unread_cleared" in this case
    */

@@ -128,6 +128,7 @@ const CUSTOM_DATA_MAPPING: Record<string, string> = {
   NotificationMutesUpdatedEvent: 'CustomEventData',
   NotificationNewMessageEvent: 'CustomEventData',
   NotificationRemovedFromChannelEvent: 'CustomEventData',
+  NotificationSoftUnreadClearedEvent: 'CustomEventData',
   NotificationThreadMessageNewEvent: 'CustomEventData',
   PendingMessageEvent: 'CustomEventData',
   PollClosedEvent: 'CustomEventData',

@@ -285,8 +285,10 @@ const dependsOnReadState = (paginator: ChannelPaginator) =>
 
 /**
  * Re-routes a channel whose read state changed. `message.read` only reaches watchers, so
- * `notification.mark_*` is the only signal for channels the user is not watching. Never fetches
- * (unlike `updateLists`): these events are too frequent to query on.
+ * `notification.mark_*` is the only signal for channels the user is not watching.
+ * `notification.soft_unread_cleared` clears a mark without a message (`channel.state.softUnread`),
+ * which `has_unread` filters and sorts count as unread. Never fetches (unlike `updateLists`): these
+ * events are too frequent to query on.
  */
 const readStateChangedHandler: LabeledEventHandler<EventHandlerContext> = {
   handle: ({ event, ctx: { channelManager } }) => {
@@ -443,6 +445,7 @@ export class ChannelManager extends WithSubscriptions {
     'notification.mark_unread': [readStateChangedHandler],
     'notification.message_new': [notificationMessageNewHandler],
     'notification.removed_from_channel': [notificationRemovedFromChannelHandler],
+    'notification.soft_unread_cleared': [readStateChangedHandler],
   };
 
   constructor({
