@@ -2223,6 +2223,10 @@ export interface ChannelRewoundEvent {
    * The team ID
    */
   team?: string;
+  /**
+   * The channel's merged hidden created_at ranges after the rewind, every earlier rewind's included, sorted by `from`, at most 100. `to` is always hidden, `from` only when `from_inclusive` is true. Ranges only grow and events can arrive out of order, so union them with the ranges already held
+   */
+  hidden_ranges?: Array<HiddenRangeResponse>;
   channel_custom?: CustomChannelData;
   user?: UserResponseCommonFields;
 }
@@ -3328,6 +3332,10 @@ export interface CreateDeviceRequest {
    */
   hardware_id?: string;
   /**
+   * What 'id' holds for a firebase device: 'token' (an FCM registration token, the default) or 'fid' (a Firebase Installation ID). Only firebase push providers accept 'fid'. When omitted on re-registration, the stored value is kept.
+   */
+  id_type?: 'token' | 'fid';
+  /**
    * Push provider name
    */
   push_provider_name?: string;
@@ -3818,6 +3826,10 @@ export interface DeviceResponse {
    * Stable physical device identifier used to deduplicate pushes across push providers
    */
   hardware_id?: string;
+  /**
+   * What 'id' holds for a firebase device: 'token' (an FCM registration token) or 'fid' (a Firebase Installation ID). Omitted means 'token'.
+   */
+  id_type?: string;
   /**
    * Push provider name
    */
@@ -4914,6 +4926,21 @@ export interface HealthCheckEvent {
   cid?: string;
   received_at?: TimestampNS;
   me?: OwnUserResponse;
+}
+
+export interface HiddenRangeResponse {
+  /**
+   * Lower bound: the created_at of the message a rewind rewound to. Hidden only when `from_inclusive` is true
+   */
+  from: TimestampNS;
+  /**
+   * Whether a message created exactly at `from` is hidden too
+   */
+  from_inclusive: boolean;
+  /**
+   * Upper bound, always hidden: a message created after it is visible
+   */
+  to: TimestampNS;
 }
 
 export interface HideChannelRequest {
@@ -7164,6 +7191,14 @@ export interface NotificationChannelRewoundEvent {
    * The number of unread messages in the channel
    */
   unread_count?: number;
+  /**
+   * Unread messages of the receiving member in this channel, read from the primary at delivery, after the rewind took the hidden messages out of it. Absent when unknown
+   */
+  unread_messages?: number;
+  /**
+   * The channel's merged hidden created_at ranges after the rewind, every earlier rewind's included, sorted by `from`, at most 100. `to` is always hidden, `from` only when `from_inclusive` is true. Ranges only grow and events can arrive out of order, so union them with the ranges already held
+   */
+  hidden_ranges?: Array<HiddenRangeResponse>;
   channel_custom?: CustomChannelData;
   grouped_unread_channels?: Record<string, number>;
 }
@@ -7621,6 +7656,52 @@ export interface NotificationRemovedFromChannelEvent {
    */
   team?: string;
   channel_custom?: CustomChannelData;
+  user?: UserResponseCommonFields;
+}
+
+export interface NotificationSoftUnreadClearedEvent {
+  /**
+   * Date/time of creation
+   */
+  created_at: TimestampNS;
+  custom: CustomEventData;
+  /**
+   * The type of event: "notification.soft_unread_cleared" in this case
+   */
+  type: string;
+  /**
+   * The ID of the channel whose soft unread flag was cleared
+   */
+  channel_id?: string;
+  /**
+   * The type of the channel whose soft unread flag was cleared
+   */
+  channel_type?: string;
+  /**
+   * The CID of the channel whose soft unread flag was cleared
+   */
+  cid?: string;
+  received_at?: TimestampNS;
+  /**
+   * The total number of unread messages
+   */
+  total_unread_count?: number;
+  /**
+   * The number of unread channels
+   */
+  unread_channels?: number;
+  /**
+   * The total number of unread messages
+   */
+  unread_count?: number;
+  /**
+   * The number of unread threads
+   */
+  unread_threads?: number;
+  /**
+   * The unread channel count per unread bucket, for apps with grouped unread counts
+   */
+  grouped_unread_channels?: Record<string, number>;
   user?: UserResponseCommonFields;
 }
 
@@ -10187,6 +10268,13 @@ export interface ReadStateResponse {
   soft_unread?: boolean;
 }
 
+export interface RefreshGuestRequest {
+  /**
+   * Previous guest access token (may also be supplied in the Authorization header)
+   */
+  token?: string;
+}
+
 export interface RejectAppealRequestPayload {
   /**
    * Reason for rejecting the appeal
@@ -11062,11 +11150,19 @@ export interface SearchAllMessagesSection {
 
 export interface SearchAllRequest {
   /**
+   * Also match the query as a prefix of a member's name, so a channel without a name, such as a one-to-one conversation, can be found by who is in it. Any member's name counts, the caller's included. Defaults to false
+   */
+  channels_match_member_names?: boolean;
+  /**
    * Number of results per section, 1-30. Defaults to 10. Applies to every requested section; there is no per-section limit
    */
   limit?: number;
   /**
-   * Free-text search phrase, 1-80 characters after trimming whitespace. Required. Matched as a prefix of a user's name or username and of a channel's name, and as full-text against message text
+   * Include the first members of each result's channel, oldest first, the same members the channels section returns. Defaults to false, which returns each result's channel without members
+   */
+  messages_include_members?: boolean;
+  /**
+   * Free-text search phrase, 1-80 characters after trimming whitespace. Required. Matched as a prefix of a user's name and of a channel's name, and as full-text against message text
    */
   query?: string;
   /**
@@ -11106,7 +11202,7 @@ export interface SearchAllUsersSection {
    */
   next?: string;
   /**
-   * Users whose name or username starts with the query, in the same shape as the query users endpoint's results
+   * Users whose name starts with the query, in the same shape as the query users endpoint's results
    */
   users?: Array<FullUserResponse>;
   error?: SearchAllSectionError;
@@ -13771,6 +13867,7 @@ export type WSClientEvent =
   | ({ type: 'notification.mutes_updated' } & NotificationMutesUpdatedEvent)
   | ({ type: 'notification.reminder_due' } & ReminderNotificationEvent)
   | ({ type: 'notification.removed_from_channel' } & NotificationRemovedFromChannelEvent)
+  | ({ type: 'notification.soft_unread_cleared' } & NotificationSoftUnreadClearedEvent)
   | ({ type: 'notification.thread_message_new' } & NotificationThreadMessageNewEvent)
   | ({ type: 'poll.closed' } & PollClosedEvent)
   | ({ type: 'poll.deleted' } & PollDeletedEvent)
@@ -13866,6 +13963,7 @@ export type WSEvent =
   | ({ type: 'notification.mutes_updated' } & NotificationMutesUpdatedEvent)
   | ({ type: 'notification.reminder_due' } & ReminderNotificationEvent)
   | ({ type: 'notification.removed_from_channel' } & NotificationRemovedFromChannelEvent)
+  | ({ type: 'notification.soft_unread_cleared' } & NotificationSoftUnreadClearedEvent)
   | ({ type: 'notification.thread_message_new' } & NotificationThreadMessageNewEvent)
   | ({ type: 'poll.closed' } & PollClosedEvent)
   | ({ type: 'poll.deleted' } & PollDeletedEvent)

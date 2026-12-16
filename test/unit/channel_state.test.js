@@ -334,6 +334,63 @@ describe('ChannelState unreadCount', () => {
 	});
 });
 
+describe('ChannelState softUnread and hasUnread', () => {
+	let client;
+	let channel;
+	const lastRead = convertDateToTimestamp(new Date(0));
+	const row = (userId, overrides = {}) => ({
+		last_read: lastRead,
+		unread_messages: 0,
+		user: { id: userId },
+		...overrides,
+	});
+
+	beforeEach(() => {
+		client = new StreamChat('apiKey');
+		client.user = { id: 'me' };
+		channel = new Channel(client, 'messaging', 'soft-unread-id', {});
+	});
+
+	it('are false while the current user has no read row', () => {
+		expect(channel.state.softUnread).to.equal(false);
+		expect(channel.state.hasUnread).to.equal(false);
+	});
+
+	it("softUnread reads the own row's soft_unread, never another member's", () => {
+		channel.state.read = { alice: row('alice', { soft_unread: true }) };
+		expect(channel.state.softUnread).to.equal(false);
+
+		channel.state.read = { me: row('me', { soft_unread: true }) };
+		expect(channel.state.softUnread).to.equal(true);
+
+		channel.state.read = { me: row('me', { soft_unread: false }) };
+		expect(channel.state.softUnread).to.equal(false);
+	});
+
+	it('hasUnread is true for a count or a mark without a message, false for neither', () => {
+		channel.state.read = { me: row('me', { unread_messages: 2 }) };
+		expect(channel.state.hasUnread).to.equal(true);
+
+		channel.state.read = { me: row('me', { soft_unread: true }) };
+		expect(channel.state.hasUnread).to.equal(true);
+
+		channel.state.read = { me: row('me') };
+		expect(channel.state.hasUnread).to.equal(false);
+	});
+
+	it('are false without a connected user, and do not throw on a channel pending disposal', () => {
+		channel.state.read = { me: row('me', { soft_unread: true }) };
+		client.user = undefined;
+		expect(channel.state.softUnread).to.equal(false);
+		expect(channel.state.hasUnread).to.equal(false);
+
+		client.user = { id: 'me' };
+		channel.disconnect();
+		expect(() => channel.state.hasUnread).not.to.throw();
+		expect(channel.state.softUnread).to.equal(true);
+	});
+});
+
 describe('ChannelState watcher count store', () => {
 	it('initializes watcher count store with zero', () => {
 		const state = new ChannelState();

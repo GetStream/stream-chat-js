@@ -101,6 +101,7 @@ import type {
   QueryThreadsResponse,
   QueryUsersPayload,
   QueryUsersResponse,
+  RefreshGuestRequest,
   RemoveUserGroupMembersRequest,
   RemoveUserGroupMembersResponse,
   Response,
@@ -1492,6 +1493,21 @@ export class ChatApi {
       undefined,
       undefined,
       request,
+      'application/json',
+      requestOptions,
+    );
+  }
+
+  refreshGuest(
+    request?: RefreshGuestRequest,
+    requestOptions?: StreamRequestOptions,
+  ): Promise<StreamResponse<CreateGuestResponse>> {
+    return this.apiClient.sendRequest<CreateGuestResponse>(
+      'POST',
+      '/api/v2/guest/refresh',
+      undefined,
+      undefined,
+      request ?? {},
       'application/json',
       requestOptions,
     );

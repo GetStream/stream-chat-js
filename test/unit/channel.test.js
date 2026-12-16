@@ -8963,3 +8963,344 @@ describe('message marks (CHA-6554)', () => {
 		});
 	});
 });
+
+describe('Channel soft unread', () => {
+	const user = { id: 'user' };
+	const otherUser = { id: 'other-user' };
+	const lastRead = convertDateToTimestamp(new Date(Date.UTC(2026, 0, 1)));
+	let client;
+	let channel;
+
+	beforeEach(() => {
+		client = new StreamChat('apiKey');
+		client.user = { id: user.id };
+		client.userMuteStatus = (targetId) => targetId.startsWith('mute');
+		channel = client.channelManager.ensure({ type: 'messaging', id: 'soft-unread' });
+		channel.data.own_capabilities = ['read-events'];
+		channel.initialized = true;
+	});
+
+	const ownRow = (overrides = {}) => ({
+		last_read: lastRead,
+		last_read_message_id: 'read-msg',
+		unread_messages: 0,
+		user,
+		...overrides,
+	});
+
+	const seedOwnRow = (overrides = {}) => {
+		channel.state.read = { ...channel.state.read, [user.id]: ownRow(overrides) };
+	};
+
+	const softMarkEvent = (overrides = {}) => ({
+		type: 'notification.mark_unread',
+		cid: channel.cid,
+		channel_id: channel.id,
+		channel_type: channel.type,
+		created_at: convertDateToTimestamp(),
+		user,
+		soft_unread: true,
+		unread_messages: 0,
+		total_unread_count: 1,
+		unread_channels: 1,
+		...overrides,
+	});
+
+	const newMessageFrom = (from, messageOverrides = {}) => ({
+		type: 'message.new',
+		cid: channel.cid,
+		user: from,
+		created_at: convertDateToTimestamp(),
+		message: generateMsg({ user: from, ...messageOverrides }),
+	});
+
+	describe('_initializeState', () => {
+		it('takes the flag from the own read entry of a query', () => {
+			channel._initializeState({
+				read: [
+					{ last_read: lastRead, unread_messages: 0, user, soft_unread: true },
+					{ last_read: lastRead, unread_messages: 0, user: otherUser },
+				],
+			});
+
+			expect(channel.state.softUnread).to.equal(true);
+			expect(channel.state.read[user.id].soft_unread).to.equal(true);
+			expect(channel.state.read[otherUser.id]).not.to.have.property('soft_unread');
+		});
+
+		it('drops a flag the query no longer carries', () => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._initializeState({
+				read: [{ last_read: lastRead, unread_messages: 0, user }],
+			});
+
+			expect(channel.state.softUnread).to.equal(false);
+		});
+	});
+
+	describe('notification.mark_unread', () => {
+		it('sets the flag and keeps the read position when the event has no last_read_at', () => {
+			seedOwnRow({ last_delivered_at: lastRead, last_delivered_message_id: 'd1' });
+
+			channel._handleChannelEvent(softMarkEvent());
+
+			expect(channel.state.softUnread).to.equal(true);
+			expect(channel.state.hasUnread).to.equal(true);
+			expect(channel.state.unreadCount).to.equal(0);
+			expect(channel.state.read[user.id]).to.deep.include({
+				last_read: lastRead,
+				last_read_message_id: 'read-msg',
+				last_delivered_at: lastRead,
+				last_delivered_message_id: 'd1',
+				first_unread_message_id: undefined,
+			});
+		});
+
+		it('takes the read position from the event when it has one', () => {
+			seedOwnRow();
+			const lastReadAt = lastRead + msToNs(5000);
+
+			channel._handleChannelEvent(
+				softMarkEvent({ last_read_at: lastReadAt, last_read_message_id: 'newer' }),
+			);
+
+			expect(channel.state.softUnread).to.equal(true);
+			expect(channel.state.read[user.id].last_read).to.equal(lastReadAt);
+			expect(channel.state.read[user.id].last_read_message_id).to.equal('newer');
+		});
+
+		it('creates the own row at the epoch when there is none', () => {
+			channel._handleChannelEvent(softMarkEvent());
+
+			expect(channel.state.softUnread).to.equal(true);
+			expect(channel.state.read[user.id].last_read).to.equal(0);
+			expect(channel.state.read[user.id].last_read_message_id).to.equal(undefined);
+		});
+
+		it('leaves the unread snapshot alone', () => {
+			seedOwnRow();
+			const snapshot = {
+				firstUnreadMessageId: 'first',
+				lastReadAt: lastRead,
+				lastReadMessageId: 'read-msg',
+				unreadCount: 3,
+			};
+			channel.messagePaginator.setUnreadSnapshot(snapshot);
+
+			channel._handleChannelEvent(softMarkEvent());
+
+			expect(channel.messagePaginator.unreadStateSnapshot.getLatestValue()).to.deep.equal(
+				snapshot,
+			);
+		});
+
+		it('clears the flag on a later mark from a message, whose event leaves it out', () => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._handleChannelEvent(
+				softMarkEvent({
+					soft_unread: undefined,
+					last_read_at: lastRead,
+					last_read_message_id: 'm1',
+					first_unread_message_id: 'm2',
+					unread_messages: 4,
+				}),
+			);
+
+			expect(channel.state.softUnread).to.equal(false);
+			expect(channel.state.unreadCount).to.equal(4);
+			expect(
+				channel.messagePaginator.unreadStateSnapshot.getLatestValue().unreadCount,
+			).to.equal(4);
+		});
+
+		it("ignores a thread's mark unread", () => {
+			seedOwnRow();
+
+			channel._handleChannelEvent(
+				softMarkEvent({
+					soft_unread: undefined,
+					thread_id: 'parent-id',
+					last_read_at: lastRead,
+					unread_messages: 2,
+				}),
+			);
+
+			expect(channel.state.read[user.id]).to.deep.equal(ownRow());
+		});
+
+		it("ignores another user's mark", () => {
+			seedOwnRow();
+
+			channel._handleChannelEvent(softMarkEvent({ user: otherUser }));
+
+			expect(channel.state.softUnread).to.equal(false);
+			expect(channel.state.read[otherUser.id]).to.equal(undefined);
+		});
+	});
+
+	describe('read events', () => {
+		const readEvent = (type, overrides = {}) => ({
+			type,
+			cid: channel.cid,
+			created_at: lastRead + msToNs(1000),
+			user,
+			last_read_message_id: 'latest',
+			...overrides,
+		});
+
+		it.each(['message.read', 'notification.mark_read'])(
+			'%s clears the flag although the count is already 0',
+			(type) => {
+				seedOwnRow({ soft_unread: true });
+
+				channel._handleChannelEvent(readEvent(type));
+
+				expect(channel.state.softUnread).to.equal(false);
+				expect(channel.state.hasUnread).to.equal(false);
+			},
+		);
+
+		it('message.read_locally keeps the flag', () => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._handleChannelEvent(readEvent('message.read_locally'));
+
+			expect(channel.state.softUnread).to.equal(true);
+		});
+
+		it("a thread's read keeps the flag", () => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._handleChannelEvent(
+				readEvent('notification.mark_read', { thread_id: 'parent-id' }),
+			);
+
+			expect(channel.state.softUnread).to.equal(true);
+		});
+
+		it("adds no flag to another member's row", () => {
+			channel.state.read = {
+				[otherUser.id]: { last_read: lastRead, unread_messages: 1, user: otherUser },
+			};
+
+			channel._handleChannelEvent(readEvent('message.read', { user: otherUser }));
+
+			expect(channel.state.read[otherUser.id]).not.to.have.property('soft_unread');
+		});
+
+		it('message.delivered keeps the flag', () => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._handleChannelEvent({
+				type: 'message.delivered',
+				cid: channel.cid,
+				created_at: lastRead + msToNs(1000),
+				user,
+				last_delivered_message_id: 'latest',
+			});
+
+			expect(channel.state.softUnread).to.equal(true);
+		});
+	});
+
+	describe('message.new', () => {
+		it("clears the flag and counts another member's message, in one write", () => {
+			seedOwnRow({ soft_unread: true });
+			const seen = [];
+			const unsubscribe = channel.state.subscribeWithSelector(
+				(state) => ({ row: state.read[user.id] }),
+				({ row }) => seen.push([row?.unread_messages, row?.soft_unread]),
+			);
+
+			channel._handleChannelEvent(newMessageFrom(otherUser));
+			unsubscribe();
+
+			expect(channel.state.unreadCount).to.equal(1);
+			expect(channel.state.softUnread).to.equal(false);
+			// the initial value, then one update with the count and the flag together
+			expect(seen).to.deep.equal([
+				[0, true],
+				[1, false],
+			]);
+		});
+
+		it("clears the flag on another member's message while the user views live", () => {
+			seedOwnRow({ soft_unread: true });
+			channel.messagePaginator.setViewingLive(true);
+
+			channel._handleChannelEvent(newMessageFrom(otherUser));
+
+			expect(channel.state.unreadCount).to.equal(0);
+			expect(channel.state.softUnread).to.equal(false);
+		});
+
+		it.each([
+			['the own message', () => newMessageFrom(user)],
+			['a silent message', () => newMessageFrom(otherUser, { silent: true })],
+			['a shadowed message', () => newMessageFrom(otherUser, { shadowed: true })],
+			['a muted user', () => newMessageFrom({ id: 'muted-user' })],
+			[
+				'a thread-only reply',
+				() => newMessageFrom(otherUser, { parent_id: 'parent', show_in_channel: false }),
+			],
+		])('keeps the flag for %s', (_, makeEvent) => {
+			seedOwnRow({ soft_unread: true });
+
+			channel._handleChannelEvent(makeEvent());
+
+			expect(channel.state.softUnread).to.equal(true);
+		});
+
+		it('keeps the flag in a muted channel', () => {
+			seedOwnRow({ soft_unread: true });
+			client.mutedChannels = [{ user, channel: { cid: channel.cid } }];
+
+			channel._handleChannelEvent(newMessageFrom(otherUser));
+
+			expect(channel.state.softUnread).to.equal(true);
+		});
+	});
+
+	describe('notification.soft_unread_cleared', () => {
+		it('clears the flag and keeps the count and the read position', () => {
+			seedOwnRow({ soft_unread: true, unread_messages: 0 });
+
+			channel._handleChannelEvent({
+				type: 'notification.soft_unread_cleared',
+				cid: channel.cid,
+				channel_id: channel.id,
+				channel_type: channel.type,
+				created_at: convertDateToTimestamp(),
+				total_unread_count: 0,
+				unread_channels: 0,
+			});
+
+			expect(channel.state.softUnread).to.equal(false);
+			expect(channel.state.read[user.id]).to.deep.equal(ownRow({ soft_unread: false }));
+		});
+	});
+
+	describe('_clearOwnSoftUnread', () => {
+		it('clears the flag and reports it', () => {
+			seedOwnRow({ soft_unread: true });
+
+			expect(channel._clearOwnSoftUnread()).to.equal(true);
+			expect(channel.state.softUnread).to.equal(false);
+		});
+
+		it('publishes nothing when the flag is off or there is no own row', () => {
+			const listener = vi.fn();
+			channel.state.subscribe(listener);
+			listener.mockClear();
+
+			expect(channel._clearOwnSoftUnread()).to.equal(false);
+			seedOwnRow();
+			listener.mockClear();
+			expect(channel._clearOwnSoftUnread()).to.equal(false);
+
+			expect(listener).not.toHaveBeenCalled();
+		});
+	});
+});
