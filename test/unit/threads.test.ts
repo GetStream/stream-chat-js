@@ -1788,6 +1788,28 @@ describe('Threads 2.0', () => {
           expect(isStale(thread)).toBe(true);
         });
 
+        it('removes the loaded replies in the hidden ranges', () => {
+          const parentId = uuidv4();
+          const reply = (id: string, minute: number) =>
+            generateMsg({
+              id,
+              cid: channel.cid,
+              parent_id: parentId,
+              created_at: at(minute),
+            }) as MessageResponse;
+          const thread = createTestThread({
+            latest_replies: [reply('r1', 1.5), reply('r3', 3)],
+            last_message_at: at(3),
+            parentMessageOverrides: { id: parentId, created_at: at(1) },
+          });
+          register(thread);
+
+          client.dispatchEvent(rewoundEvent('channel.rewound'));
+
+          expect(thread.messagePaginator.items?.map(({ id }) => id)).toEqual(['r1']);
+          expect(isStale(thread)).toBe(true);
+        });
+
         it('does the same for a member who is not watching', () => {
           const thread = threadWith({ parentAt: 1, lastReplyAt: 3 });
           register(thread);

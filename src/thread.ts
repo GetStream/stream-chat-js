@@ -574,6 +574,8 @@ export class Thread extends WithSubscriptions {
       this.state.partialNext({ parentHiddenAt: rewind.created_at });
       return;
     }
+    const latestReplyAt = this.messagePaginator.latestMessageAt;
+    this.messagePaginator.rewind(hiddenRanges);
     // The running reload's response may predate the rewind and clears the stale flag.
     if (isLoading) {
       this._rewoundDuringReload = true;
@@ -581,7 +583,6 @@ export class Thread extends WithSubscriptions {
     }
     // sorted by `from`
     const newestRange = hiddenRanges[hiddenRanges.length - 1];
-    const latestReplyAt = this.messagePaginator.latestMessageAt;
     if (isStateStale || !newestRange || latestReplyAt === null) return;
     if (
       isInHiddenRanges(latestReplyAt, [newestRange]) ||
