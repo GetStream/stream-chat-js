@@ -257,7 +257,6 @@ export class Channel extends ChannelApi {
    * no query is left, a watched channel reloads and an unwatched one queries its newest page.
    */
   private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
-  /** `created_at` of the newest rewind applied. */
   private _lastRewindAt: TimestampNS | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
@@ -1910,10 +1909,7 @@ export class Channel extends ChannelApi {
     return true;
   }
 
-  /**
-   * Whether this channel has already applied a newer rewind than `rewind`. Rewind events can arrive
-   * out of order, and a newer one already covers an older one's hidden ranges.
-   */
+  /** Whether this channel has already applied a newer rewind than `rewind`. */
   isOlderThanAppliedRewind(rewind: { created_at: TimestampNS }) {
     return this._lastRewindAt != null && rewind.created_at < this._lastRewindAt;
   }
