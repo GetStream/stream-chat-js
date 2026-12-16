@@ -1053,6 +1053,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
             {
               last_read: ownRead.last_read,
               last_read_message_id: ownRead.last_read_message_id,
+              soft_unread: ownRead.soft_unread,
               unread_messages: ownRead.unread_messages,
               user: {
                 ...ownUser,

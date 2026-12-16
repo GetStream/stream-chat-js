@@ -2383,6 +2383,21 @@ describe('OfflineSupportApi', () => {
           expect(offlineDb.upsertChannelData).toHaveBeenCalledTimes(1);
         });
 
+        it("keeps the own read's soft unread flag", async () => {
+          client.channelManager.get('messaging:rewound')?._handleChannelEvent({
+            cid: 'messaging:rewound',
+            created_at: convertDateToTimestamp('2025-05-20T10:30:00Z'),
+            soft_unread: true,
+            type: 'notification.mark_unread',
+            unread_messages: 0,
+            user: client.user,
+          } as Event);
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent() });
+
+          expect(offlineDb.upsertReads.mock.calls[0][0].reads[0].soft_unread).toBe(true);
+        });
+
         it('stores no read for a channel that is not loaded', async () => {
           const result = await offlineDb.handleChannelRewoundEvent({
             event: rewoundEvent('messaging:not-loaded'),
