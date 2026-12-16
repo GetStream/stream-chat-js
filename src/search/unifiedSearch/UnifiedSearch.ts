@@ -283,16 +283,18 @@ export class UnifiedSearch {
 
     const controller = (batch.controller = new AbortController());
     const limit = batch.next ? this.loadMorePageSize : this.pageSize;
+    const entities = parts.map((part) => part.type);
     const request: SearchAllRequest = {
-      entities: parts.map((part) => part.type),
+      entities,
       query: batch.query,
       ...(limit !== undefined ? { limit } : {}),
       ...(batch.next ? { next: { [batch.next.type]: batch.next.cursor } } : {}),
+      // a message row shows its channel, which needs the channel's members (L11)
+      ...(entities.includes('messages') ? { messages_include_members: true } : {}),
+      ...(this.channelsMatchMemberNames && entities.includes('channels')
+        ? { channels_match_member_names: true }
+        : {}),
     };
-    // TODO(REACT-1693): once the regenerated `SearchAllRequest` has these options, send
-    // `messages_include_members: true` when messages are asked (L11), and
-    // `channels_match_member_names: true` when `channelsMatchMemberNames` is set and channels are
-    // asked (left out otherwise).
 
     let response: Awaited<ReturnType<StreamChat['searchAll']>>;
     try {

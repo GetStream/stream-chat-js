@@ -163,6 +163,7 @@ describe('UnifiedSearch', () => {
       expect(searchAll).toHaveBeenCalledTimes(1);
       expect(requestOfCall(0)).toEqual({
         entities: ['channels', 'messages'],
+        messages_include_members: true,
         query: 'ali',
       });
     });
@@ -304,6 +305,7 @@ describe('UnifiedSearch', () => {
       expect(searchAll).toHaveBeenCalledTimes(2);
       expect(requestOfCall(1)).toEqual({
         entities: ['channels', 'messages'],
+        messages_include_members: true,
         query: 'ali',
       });
       expect(getSearchStatus(controller)).toEqual({ status: 'no_results' });
@@ -349,8 +351,7 @@ describe('UnifiedSearch', () => {
       expect(requestOfCall(0)).not.toHaveProperty('channels_match_member_names');
     });
 
-    // TODO(REACT-1693): enable once the regenerated `SearchAllRequest` has the option.
-    it.skip("asks for the messages' channel members when messages are asked (L11)", async () => {
+    it("asks for the messages' channel members when messages are asked (L11)", async () => {
       const unifiedSearch = new UnifiedSearch(client);
       controllerFor(unifiedSearch).search('ali');
       searchAll.mockResolvedValue(response({}));
@@ -359,14 +360,25 @@ describe('UnifiedSearch', () => {
       expect(requestOfCall(0).messages_include_members).toBe(true);
     });
 
-    // TODO(REACT-1693): enable once the regenerated `SearchAllRequest` has the option.
-    it.skip('asks channels to match member names with channelsMatchMemberNames', async () => {
+    it('asks channels to match member names with channelsMatchMemberNames', async () => {
       const unifiedSearch = new UnifiedSearch(client, { channelsMatchMemberNames: true });
       controllerFor(unifiedSearch).search('ali');
       searchAll.mockResolvedValue(response({}));
       await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
 
       expect(requestOfCall(0).channels_match_member_names).toBe(true);
+    });
+
+    it('sends each member option only with the section it applies to', async () => {
+      const unifiedSearch = new UnifiedSearch(client, { channelsMatchMemberNames: true });
+      unifiedSearch.users.activate();
+      unifiedSearch.users.search('ali');
+      searchAll.mockResolvedValue(response({}));
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      expect(requestOfCall(0).entities).toEqual(['users']);
+      expect(requestOfCall(0)).not.toHaveProperty('messages_include_members');
+      expect(requestOfCall(0)).not.toHaveProperty('channels_match_member_names');
     });
   });
 
@@ -399,6 +411,7 @@ describe('UnifiedSearch', () => {
       expect(requestOfCall(1)).toEqual({
         entities: ['messages'],
         limit: 30,
+        messages_include_members: true,
         next: { messages: 'messages-2' },
         query: 'ali',
       });
@@ -501,6 +514,7 @@ describe('UnifiedSearch', () => {
       expect(searchAll).toHaveBeenCalledTimes(2);
       expect(requestOfCall(1)).toEqual({
         entities: ['channels', 'messages'],
+        messages_include_members: true,
         query: 'alice',
       });
     });
