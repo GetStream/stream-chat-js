@@ -52,18 +52,18 @@ const hasMemberRow = (channel: Channel) => {
 };
 
 /**
- * Whether the server keeps no read or delivery state for the connected user in the channel: the
- * user is not a member (an anonymous user never is), or rejected the invite to it. A mark-read or
- * mark-delivered request then gets a 200 that stores nothing: the channel never reads as caught up,
- * and every new message would send another request.
+ * Whether the server stores read and delivery state for the connected user in the channel: the user
+ * is a member and hasn't rejected the invite to it. Anyone else, an anonymous user included, gets a
+ * 200 that stores nothing for a mark-read or mark-delivered request: the channel never reads as
+ * caught up, and every new message would send another request.
  *
  * Decided only for an initialized channel (`channel.initialized`), whose query response carries the
  * user's membership. Before that, including a channel restored from the offline database, the
- * membership may not be loaded yet, so requests go out.
+ * membership may not be loaded yet, so the server is assumed to store the state and requests go out.
  */
-const keepsNoReceiptStateOnServer = (channel: Channel) => {
-  if (!channel.initialized) return false;
-  return !hasMemberRow(channel) || channel.state.membership.invite_rejected_at != null;
+const serverStoresReceipts = (channel: Channel) => {
+  if (!channel.initialized) return true;
+  return hasMemberRow(channel) && channel.state.membership.invite_rejected_at == null;
 };
 
 type MessageId = string;
@@ -281,9 +281,7 @@ export class MessageDeliveryReporter {
   private trackDeliveredCandidate(collection: Channel | Thread) {
     if (!MessageDeliveryReporter.hasPermissionToReportDeliveryFor(collection)) return;
     // A candidate buffered while the user was a member is dropped too.
-    if (
-      keepsNoReceiptStateOnServer(isThread(collection) ? collection.channel : collection)
-    ) {
+    if (!serverStoresReceipts(isThread(collection) ? collection.channel : collection)) {
       this.removeCandidateFor(collection);
       return;
     }
@@ -406,7 +404,7 @@ export class MessageDeliveryReporter {
     // A registered `markReadRequest` handler is skipped too, as it usually forwards to
     // `channel.markRead()`. With read events off the usual rules below apply: no request goes out
     // unless a handler sends one, and a channel with `localUnreadCountEnabled` resets its local count.
-    if (keepsNoReceiptStateOnServer(channel) && channel.readEventsEnabled) {
+    if (!serverStoresReceipts(channel) && channel.readEventsEnabled) {
       return null;
     }
     const generation = this.generation;
