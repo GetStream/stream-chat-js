@@ -45,12 +45,26 @@ export const DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG: MessageDeliveryReporterCo
 const isChannel = (item: Channel | Thread): item is Channel => item instanceof Channel;
 const isThread = (item: Channel | Thread): item is Thread => item instanceof Thread;
 
+/** Whether the channel's membership (`channel.state.membership`) holds a member row for the user. */
+const hasMemberRow = (channel: Channel) => {
+  const { membership } = channel.state;
+  return !!(membership?.user?.id ?? membership?.user_id);
+};
+
 /**
- * Whether the server keeps no read or delivery state for the connected user, which is the case for
- * an anonymous user (`client.anonymous`). A mark-read or mark-delivered request then stores nothing:
- * the channel never reads as caught up, and every new message would send another request.
+ * Whether the server keeps no read or delivery state for the connected user in the channel: the
+ * user is not a member (an anonymous user never is), or rejected the invite to it. A mark-read or
+ * mark-delivered request then gets a 200 that stores nothing: the channel never reads as caught up,
+ * and every new message would send another request.
+ *
+ * Decided only for an initialized channel (`channel.initialized`), whose query response carries the
+ * user's membership. Before that, including a channel restored from the offline database, the
+ * membership may not be loaded yet, so requests go out.
  */
-const keepsNoReceiptStateOnServer = (client: StreamChat) => client.anonymous;
+const keepsNoReceiptStateOnServer = (channel: Channel) => {
+  if (!channel.initialized) return false;
+  return !hasMemberRow(channel) || channel.state.membership.invite_rejected_at != null;
+};
 
 type MessageId = string;
 type ChannelThreadCompositeId = string;
@@ -266,6 +280,13 @@ export class MessageDeliveryReporter {
   // Candidates found while a request is in flight wait in the next buffer.
   private trackDeliveredCandidate(collection: Channel | Thread) {
     if (!MessageDeliveryReporter.hasPermissionToReportDeliveryFor(collection)) return;
+    // A candidate buffered while the user was a member is dropped too.
+    if (
+      keepsNoReceiptStateOnServer(isThread(collection) ? collection.channel : collection)
+    ) {
+      this.removeCandidateFor(collection);
+      return;
+    }
     const candidate = this.getNextDeliveryReportCandidate(collection);
     if (!candidate?.key) return;
     const buffer = this.markDeliveredRequestInFlight
@@ -285,14 +306,13 @@ export class MessageDeliveryReporter {
   /**
    * Records each collection's latest undelivered message and schedules a report if none is
    * pending. For WS handling (`message.new`) and for ingesting channel query results. Nothing is
-   * tracked for an anonymous user (`client.anonymous`), as the server keeps no delivery state for
-   * them.
+   * tracked in a channel the user is not a member of, or rejected the invite to, as the server keeps
+   * no delivery state for them there.
    *
    * @param collections - The channels or threads whose candidates should be synced.
    */
   public syncDeliveredCandidates(collections: (Channel | Thread)[]) {
     if (this.client.user?.privacy_settings?.delivery_receipts?.enabled === false) return;
-    if (keepsNoReceiptStateOnServer(this.client)) return;
     for (const c of collections) this.trackDeliveredCandidate(c);
     this.announceDeliveryBuffered();
   }
@@ -372,8 +392,9 @@ export class MessageDeliveryReporter {
   /**
    * Marks the channel or thread read. With read events off (`channel.readEventsEnabled`) no request
    * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set. No request goes
-   * out for an anonymous user (`client.anonymous`) either, as the server keeps no read state for
-   * them; with read events on, their local unread count is left as it is.
+   * out either in a channel the user is not a member of (an anonymous user never is), or rejected
+   * the invite to, as the server keeps no read state for them there; with read events on, their
+   * local unread count is left as it is.
    *
    * @param collection - The channel or thread to mark as read.
    * @param options - Flags forwarded to the underlying `markRead` call.
@@ -385,7 +406,7 @@ export class MessageDeliveryReporter {
     // A registered `markReadRequest` handler is skipped too, as it usually forwards to
     // `channel.markRead()`. With read events off the usual rules below apply: no request goes out
     // unless a handler sends one, and a channel with `localUnreadCountEnabled` resets its local count.
-    if (keepsNoReceiptStateOnServer(this.client) && channel.readEventsEnabled) {
+    if (keepsNoReceiptStateOnServer(channel) && channel.readEventsEnabled) {
       return null;
     }
     const generation = this.generation;

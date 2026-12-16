@@ -8,6 +8,7 @@ import { chatLoggerSystem } from '../../src/logger';
 import sinon from 'sinon';
 import {
   Channel,
+  type ChannelMemberResponse,
   ChannelResponse,
   ChannelWatchStatus,
   MessageRequest,
@@ -1449,6 +1450,11 @@ describe('Threads 2.0', () => {
         >;
 
         beforeEach(() => {
+          // A read request goes out only in a channel the user is a member of.
+          channel.state.membership = {
+            user: { id: TEST_USER_ID },
+            user_id: TEST_USER_ID,
+          } as ChannelMemberResponse;
           stubbedChannelMarkRead = sinon.stub(channel, 'markRead').resolves();
         });
 
