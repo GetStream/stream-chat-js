@@ -123,6 +123,18 @@ describe('Channel count unread', function () {
 		expect(channel._countMessageAsUnread({ user: { id: 'random' } })).not.to.be.ok;
 	});
 
+	it('_countUnreadAmong counts the messages after the last read that count as unread', function () {
+		const other = { id: 'other' };
+		const messages = [
+			{ id: 'before', user: other, created_at: 1, type: 'regular' },
+			{ id: 'after', user: other, created_at: 3, type: 'regular' },
+			{ id: 'own', user, created_at: 3, type: 'regular' },
+			{ id: 'deleted', user: other, created_at: 3, type: 'deleted' },
+			{ id: 'muted', user: { id: 'mute1' }, created_at: 3, type: 'regular' },
+		];
+		expect(channel._countUnreadAmong(messages, 2)).toBe(1);
+	});
+
 	it('_countMessageAsUnread should return true for unmuted user', function () {
 		expect(channel._countMessageAsUnread({ user: { id: 'unmute' } })).to.be.ok;
 	});

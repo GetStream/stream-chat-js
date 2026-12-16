@@ -1911,6 +1911,19 @@ export class Channel extends ChannelApi {
   }
 
   /**
+   * Counts the messages that were unread after `lastReadAt`. Soft-deleted messages were already
+   * subtracted when they were deleted.
+   */
+  _countUnreadAmong(messages: LocalMessage[], lastReadAt: TimestampNS) {
+    return messages.filter(
+      (message) =>
+        message.type !== 'deleted' &&
+        message.created_at > lastReadAt &&
+        this._countMessageAsUnread(message),
+    ).length;
+  }
+
+  /**
    * Counts the unread messages.
    *
    * Counting from `lastRead` counts within the channel's newest messages that are loaded (see
@@ -1958,12 +1971,7 @@ export class Channel extends ChannelApi {
   _lowerUnreadCountForDeletedMessages(deletedMessages: LocalMessage[]) {
     const lastRead = this.lastRead();
     if (lastRead == null || this.state.unreadCount === 0) return;
-    const deletedUnread = deletedMessages.filter(
-      (message) =>
-        message.type !== 'deleted' &&
-        message.created_at > lastRead &&
-        this._countMessageAsUnread(message),
-    ).length;
+    const deletedUnread = this._countUnreadAmong(deletedMessages, lastRead);
     if (deletedUnread > 0) {
       this._setOwnUnreadCount(Math.max(0, this.state.unreadCount - deletedUnread));
     }

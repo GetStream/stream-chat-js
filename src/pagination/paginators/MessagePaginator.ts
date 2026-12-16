@@ -618,14 +618,7 @@ export class MessagePaginator extends MessageIntervalPaginator {
       this.unreadStateSnapshot.getLatestValue();
     const removedIds = new Set(removed.map(({ id }) => id));
     const removedUnread =
-      lastReadAt == null
-        ? 0
-        : removed.filter(
-            (message) =>
-              message.type !== 'deleted' &&
-              message.created_at > lastReadAt &&
-              this.channel._countMessageAsUnread(message),
-          ).length;
+      lastReadAt == null ? 0 : this.channel._countUnreadAmong(removed, lastReadAt);
     this.setUnreadSnapshot({
       firstUnreadMessageId:
         firstUnreadMessageId && removedIds.has(firstUnreadMessageId)
