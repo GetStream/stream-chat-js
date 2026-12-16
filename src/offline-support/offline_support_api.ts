@@ -970,6 +970,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     const { channel, rewind } = event;
     if (!channel || !rewind) return [];
     const { cid } = channel;
+    // the newer rewind's write covers this one
+    if (this.client.channelManager.get(cid)?.isOlderThanAppliedRewind(rewind)) return [];
 
     // the rewind keeps unsent messages in memory, as the server never had them
     const unsentInMemory = this.client.messageStore

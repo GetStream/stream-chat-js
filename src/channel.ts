@@ -1911,6 +1911,14 @@ export class Channel extends ChannelApi {
   }
 
   /**
+   * Whether this channel has already applied a newer rewind than `rewind`. Rewind events can arrive
+   * out of order, and a newer one already covers an older one's hidden ranges.
+   */
+  isOlderThanAppliedRewind(rewind: { created_at: TimestampNS }) {
+    return this._lastRewindAt != null && rewind.created_at < this._lastRewindAt;
+  }
+
+  /**
    * Counts the messages that were unread after `lastReadAt`. Soft-deleted messages were already
    * subtracted when they were deleted.
    */

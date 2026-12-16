@@ -2173,6 +2173,28 @@ describe('OfflineSupportApi', () => {
           ).toEqual(['sending', 'failed']);
         });
 
+        it('skips a rewind older than the one the loaded channel applied', async () => {
+          const channel = client.channelManager.get('messaging:rewound');
+          const newer = {
+            ...rewoundEvent(),
+            rewind: {
+              ...rewoundEvent().rewind,
+              created_at: convertDateToTimestamp('2025-05-20T12:00:00Z'),
+            },
+          };
+          channel?._handleChannelEvent(newer as Event);
+
+          expect(
+            await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent() }),
+          ).toEqual([]);
+          expect(offlineDb.upsertChannelData).not.toHaveBeenCalled();
+
+          await offlineDb.handleChannelRewoundEvent({
+            event: newer as EventPayload<'channel.rewound'>,
+          });
+          expect(offlineDb.upsertChannelData).toHaveBeenCalledTimes(1);
+        });
+
         it('stores no read for a channel that is not loaded', async () => {
           const result = await offlineDb.handleChannelRewoundEvent({
             event: rewoundEvent('messaging:not-loaded'),
