@@ -1342,6 +1342,87 @@ describe('BasePaginator', () => {
       expect(paginator.cursor).toEqual({ tailward: 'next1', headward: 'prev1' });
     });
 
+    describe('an item waiting below the loaded tail when the last page completes the list', () => {
+      const ids = (items: TestItem[] | undefined) => (items ?? []).map((item) => item.id);
+
+      const setup = (options: PaginatorOptions<TestItem, QueryShape> = {}) => {
+        const paginator = new Paginator({
+          initialCursor: ZERO_PAGE_CURSOR,
+          itemIndex: new StoreBackedItemIndex<TestItem>({ getEntityId: ({ id }) => id }),
+          pageSize: 2,
+          ...options,
+        });
+        paginator.sortComparator = makeComparator<TestItem>({
+          sort: [{ field: 'age', direction: -1 }],
+        });
+        const startLoad = async (query: () => Promise<unknown>) => {
+          const queryPromise = query();
+          await sleep(0);
+          return (results: PaginationQueryReturnValue<TestItem>) => {
+            paginator.queryResolve(results);
+            return queryPromise;
+          };
+        };
+        const load = async (
+          query: () => Promise<unknown>,
+          results: PaginationQueryReturnValue<TestItem>,
+        ) => {
+          const resolve = await startLoad(query);
+          await resolve(results);
+        };
+        return { load, paginator, startLoad };
+      };
+
+      it('lists an item that arrived before a last page without a tailward cursor at the end of the list', async () => {
+        const { load, paginator } = setup();
+        await load(paginator.toTail, { items: [a, b], tailward: 'after-b' });
+        paginator.ingestItem(z);
+
+        await load(paginator.toTail, { items: [d, v] });
+
+        expect(paginator.hasMoreTail).toBe(false);
+        expect(ids(paginator.items)).toEqual(['a', 'b', 'd', 'v', 'z']);
+        expect(paginator.logicalTailItems).toEqual([]);
+      });
+
+      it('lists an item that arrived while a last page without a tailward cursor loaded at the end of the list', async () => {
+        const { load, paginator, startLoad } = setup();
+        await load(paginator.toTail, { items: [a, b], tailward: 'after-b' });
+
+        const resolveLastPage = await startLoad(paginator.toTail);
+        paginator.ingestItem(z);
+        await resolveLastPage({ items: [d, v] });
+
+        expect(ids(paginator.items)).toEqual(['a', 'b', 'd', 'v', 'z']);
+        expect(paginator.logicalTailItems).toEqual([]);
+      });
+
+      it('lists an item that arrived before a last page with a null tailward cursor at the end of the list', async () => {
+        const { load, paginator } = setup();
+        await load(paginator.toTail, { items: [a, b], tailward: 'after-b' });
+        paginator.ingestItem(z);
+
+        await load(paginator.toTail, { items: [d, v], tailward: null });
+
+        expect(ids(paginator.items)).toEqual(['a', 'b', 'd', 'v', 'z']);
+      });
+
+      it('keeps an item below the loaded tail waiting while more pages follow', async () => {
+        const { load, paginator } = setup();
+        await load(paginator.toTail, {
+          items: [a, b],
+          headward: null,
+          tailward: 'after-b',
+        });
+        paginator.ingestItem(z);
+
+        await load(paginator.toTail, { items: [d, v], tailward: 'after-v' });
+
+        expect(ids(paginator.items)).toEqual(['a', 'b', 'd', 'v']);
+        expect(ids(paginator.logicalTailItems)).toEqual(['z']);
+      });
+    });
+
     describe('an empty first page on a list with no items', () => {
       const failFirstPage = async (paginator: Paginator) => {
         const query = paginator.toTail();
