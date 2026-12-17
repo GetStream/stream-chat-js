@@ -467,7 +467,7 @@ export interface AgentReviewSummaryResponse {
    */
   confidence: number;
   /**
-   * pending, processing, done, failed, or skipped
+   * done, failed, or skipped
    */
   status: string;
   /**
@@ -475,9 +475,34 @@ export interface AgentReviewSummaryResponse {
    */
   flag_assessment?: string;
   /**
+   * True when Nora saw the full context of the item. Set once the review is done
+   */
+  full_context?: boolean;
+  /**
+   * Whether the moderator who acted after the review agreed with Nora. Absent until a moderator acts
+   */
+  moderator_agreement?: 'agreed' | 'disagreed';
+  /**
+   * Whether the moderator’s decisive content action agrees with Nora’s verdict
+   */
+  moderator_verdict_agreement?: 'agreed' | 'disagreed';
+  /**
+   * What Nora did on the item. closed means Nora marked it reviewed
+   */
+  outcome?: 'recommended' | 'closed' | 'escalated' | 'stored';
+  /**
    * The action Nora recommends. Set once the review is done
    */
   recommended_action?: string;
+  /**
+   * Why the review was skipped or failed. Set when status is skipped or failed
+   */
+  skip_reason?: string;
+  /**
+   * What Nora concluded about the item. Set once the review is done
+   */
+  verdict?: 'violation' | 'false_positive' | 'uncertain';
+  skip_details?: NoraSkipDetailsResponse;
 }
 
 export interface AppChannelCountParameters {
@@ -1951,6 +1976,7 @@ export const ChannelOwnCapability = {
   FREEZE_CHANNEL: 'freeze-channel',
   JOIN_CHANNEL: 'join-channel',
   LEAVE_CHANNEL: 'leave-channel',
+  MARK_READ: 'mark-read',
   MUTE_CHANNEL: 'mute-channel',
   NOTIFY_CHANNEL: 'notify-channel',
   NOTIFY_GROUP: 'notify-group',
@@ -2586,11 +2612,13 @@ export interface ChatMessageResponse {
   poll_id?: string;
   quoted_message_id?: string;
   show_in_channel?: boolean;
+  collection_refs?: Array<string>;
   mentioned_group_ids?: Array<string>;
   mentioned_groups?: Array<UserGroupResponse>;
   mentioned_roles?: Array<string>;
   own_marks?: Array<ChatOwnMarkResponse>;
   thread_participants?: Array<UserResponse>;
+  collections?: Record<string, EnrichedCollectionResponse>;
   /**
    * User response object
    */
@@ -2983,12 +3011,12 @@ export interface CountReviewQueueRequest {
   filter?: Filters<{
     agent_review_action: {
       type: string;
-      operators: '$eq';
+      operators: '$eq' | '$in';
     };
 
     agent_reviewed: {
       type: boolean;
-      operators: '$eq';
+      operators: '$eq' | '$in';
     };
 
     ai_text_severity: {
@@ -3192,6 +3220,31 @@ export interface CountReviewQueueRequest {
     latest_moderator_action: {
       type: string;
       operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    nora_agreement: {
+      type: string;
+      operators: '$eq';
+    };
+
+    nora_closed: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    nora_confidence: {
+      type: string;
+      operators: '$eq';
+    };
+
+    nora_rule_id: {
+      type: string;
+      operators: '$eq' | '$in';
+    };
+
+    nora_verdict: {
+      type: string;
+      operators: '$eq' | '$in';
     };
 
     queue_type: {
@@ -3906,6 +3959,10 @@ export interface DraftPayloadResponse {
    */
   attachments?: Array<Attachment>;
   /**
+   * Feeds collections this message references, as name:id
+   */
+  collection_refs?: Array<string>;
+  /**
    * List of mentioned users
    */
   mentioned_users?: Array<UserResponse>;
@@ -3969,6 +4026,37 @@ export interface EnrichedActivity {
   own_reactions?: Record<string, Array<EnrichedReaction>>;
   reaction_counts?: Record<string, number>;
   target?: Data;
+}
+
+export interface EnrichedCollectionResponse {
+  /**
+   * Unique identifier for the collection within its name
+   */
+  id: string;
+  /**
+   * Name/type of the collection
+   */
+  name: string;
+  /**
+   * Enrichment status of the collection. One of: ok, notfound
+   */
+  status: CollectionStatus;
+  /**
+   * When the collection was created
+   */
+  created_at?: TimestampNS;
+  /**
+   * When the collection was last updated
+   */
+  updated_at?: TimestampNS;
+  /**
+   * ID of the user who owns this collection
+   */
+  user_id?: string;
+  /**
+   * Custom data for the collection
+   */
+  custom?: Record<string, any>;
 }
 
 export interface EnrichedReaction {
@@ -6186,6 +6274,10 @@ export interface MessageRequest {
    */
   attachments?: Array<Attachment>;
   /**
+   * Feeds collections this message references, as name:id. Each is returned with its current data in the message's collections when the message is read. Max 10
+   */
+  collection_refs?: Array<string>;
+  /**
    * List of user group IDs to mention. Group members who are also channel members will receive push notifications. Max 10 groups
    */
   mentioned_group_ids?: Array<string>;
@@ -6325,6 +6417,10 @@ export interface MessageResponse {
    */
   show_in_channel?: boolean;
   /**
+   * Feeds collections this message references, as name:id
+   */
+  collection_refs?: Array<string>;
+  /**
    * List of user group IDs mentioned in the message. Group members who are also channel members will receive push notifications based on their push preferences. Max 10 groups
    */
   mentioned_group_ids?: Array<string>;
@@ -6344,6 +6440,10 @@ export interface MessageResponse {
    * List of users who participate in thread
    */
   thread_participants?: Array<UserResponse>;
+  /**
+   * The collections in collection_refs with their current data, keyed by reference. A reference that does not resolve has status notfound
+   */
+  collections?: Record<string, EnrichedCollectionResponse>;
   draft?: DraftResponse;
   /**
    * Object with translations. Key `language` contains the original language key. Other keys contain translations
@@ -6597,6 +6697,10 @@ export interface MessageWithChannelResponse {
    */
   show_in_channel?: boolean;
   /**
+   * Feeds collections this message references, as name:id
+   */
+  collection_refs?: Array<string>;
+  /**
    * List of user group IDs mentioned in the message. Group members who are also channel members will receive push notifications based on their push preferences. Max 10 groups
    */
   mentioned_group_ids?: Array<string>;
@@ -6616,6 +6720,10 @@ export interface MessageWithChannelResponse {
    * List of users who participate in thread
    */
   thread_participants?: Array<UserResponse>;
+  /**
+   * The collections in collection_refs with their current data, keyed by reference. A reference that does not resolve has status notfound
+   */
+  collections?: Record<string, EnrichedCollectionResponse>;
   draft?: DraftResponse;
   /**
    * Object with translations. Key `language` contains the original language key. Other keys contain translations
@@ -6719,6 +6827,16 @@ export interface ModerationCallResponse {
   created_by?: UserResponse;
 }
 
+export interface ModerationContextCaptionResponse {
+  content_id: string;
+  entity_creator_id: string;
+  published_at: TimestampNS;
+  received_at: TimestampNS;
+  text: string;
+  timestamp_source: string;
+  truncated?: boolean;
+}
+
 export interface ModerationCustomActionEvent {
   /**
    * The ID of the custom action that was executed
@@ -6805,6 +6923,7 @@ export interface ModerationFlagResponse {
    * Content payload for moderation
    */
   moderation_payload?: ModerationPayloadResponse;
+  review_context?: ModerationReviewContextResponse;
   review_queue_item?: ReviewQueueItemResponse;
   /**
    * User response object
@@ -6931,6 +7050,17 @@ export interface ModerationResponse {
   toxic: number;
 }
 
+export interface ModerationReviewContextResponse {
+  available: boolean;
+  captured_at: TimestampNS;
+  cutoff_at: TimestampNS;
+  kind: string;
+  version: number;
+  captions: Array<ModerationContextCaptionResponse>;
+  reason?: string;
+  truncated?: boolean;
+}
+
 export interface ModerationV2Response {
   action: string;
   original_text: string;
@@ -6985,6 +7115,15 @@ export interface MuteResponse {
    */
   non_existing_users?: Array<string>;
   own_user?: OwnUserResponse;
+}
+
+export interface NoraSkipDetailsResponse {
+  skipped_at: TimestampNS;
+  age_seconds?: number;
+  daily_limit?: number;
+  flag_created_at?: TimestampNS;
+  max_age_seconds?: number;
+  queue_capacity?: number;
 }
 
 export interface NotificationAddedToChannelEvent {
@@ -8499,14 +8638,26 @@ export interface QueryChannelsRequest {
    */
   message_limit?: number;
   /**
+   * Cursor returned as next by a previous cursor-paginated response; fetches the following page. Cannot be combined with prev or offset
+   */
+  next?: string;
+  /**
    * Channel pagination offset
    */
   offset?: number;
+  /**
+   * Set to "cursor" to page with keyset cursors (next and prev) instead of offset. Passing next or prev implies it. Cannot be combined with offset
+   */
+  pagination?: string;
   /**
    * ID of a predefined filter to use instead of filter_conditions
    */
   predefined_filter?: string;
   presence?: boolean;
+  /**
+   * Cursor returned as prev by a previous cursor-paginated response; fetches the preceding page. Cannot be combined with next or offset
+   */
+  prev?: string;
   /**
    * Whether to update channel state or not
    */
@@ -8711,6 +8862,14 @@ export interface QueryChannelsResponse {
    * List of channels
    */
   channels: Array<ChannelStateResponseFields>;
+  /**
+   * Cursor for the following page; absent on the last page. Only for cursor-paginated requests
+   */
+  next?: string;
+  /**
+   * Cursor for the preceding page; absent on the first page. Only for cursor-paginated requests
+   */
+  prev?: string;
   predefined_filter?: ParsedPredefinedFilterResponse;
 }
 
@@ -9377,12 +9536,12 @@ export interface QueryReviewQueueRequest {
   filter?: Filters<{
     agent_review_action: {
       type: string;
-      operators: '$eq';
+      operators: '$eq' | '$in';
     };
 
     agent_reviewed: {
       type: boolean;
-      operators: '$eq';
+      operators: '$eq' | '$in';
     };
 
     ai_text_severity: {
@@ -9586,6 +9745,31 @@ export interface QueryReviewQueueRequest {
     latest_moderator_action: {
       type: string;
       operators: '$eq' | '$exists' | '$gt' | '$gte' | '$in' | '$lt' | '$lte';
+    };
+
+    nora_agreement: {
+      type: string;
+      operators: '$eq';
+    };
+
+    nora_closed: {
+      type: boolean;
+      operators: '$eq';
+    };
+
+    nora_confidence: {
+      type: string;
+      operators: '$eq';
+    };
+
+    nora_rule_id: {
+      type: string;
+      operators: '$eq' | '$in';
+    };
+
+    nora_verdict: {
+      type: string;
+      operators: '$eq' | '$in';
     };
 
     queue_type: {
@@ -10886,6 +11070,10 @@ export interface ScheduledMessageContentResponse {
    */
   attachments?: Array<Attachment>;
   /**
+   * Feeds collections this message references, as name:id
+   */
+  collection_refs?: Array<string>;
+  /**
    * IDs of the user groups mentioned in the message
    */
   mentioned_group_ids?: Array<string>;
@@ -11565,6 +11753,7 @@ export interface SearchResultMessage {
   poll_id?: string;
   quoted_message_id?: string;
   show_in_channel?: boolean;
+  collection_refs?: Array<string>;
   mentioned_group_ids?: Array<string>;
   mentioned_groups?: Array<UserGroupResponse>;
   mentioned_roles?: Array<string>;
@@ -11574,6 +11763,7 @@ export interface SearchResultMessage {
    * Represents channel in chat
    */
   channel?: ChannelResponse;
+  collections?: Record<string, EnrichedCollectionResponse>;
   draft?: DraftResponse;
   i18n?: Record<string, string>;
   image_labels?: Record<string, Array<string>>;
