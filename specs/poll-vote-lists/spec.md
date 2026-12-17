@@ -31,6 +31,5 @@ Open decisions and gaps:
 - Reconnect and logout: the lists keep their items until reloaded, and `PollManager` is not reset on `disconnectUser`.
 - A renamed voter keeps the old name in the lists until a reload.
 - Known base-class gap: an item that stops matching keeps a stale item-index entry (`llc-feature-design`, worked example); it is not shown.
-- Known base-class gap: a vote that sorts below the loaded tail waits in the logical tail, and `BasePaginator` leaves it there, unlisted, once the last page completes the list (any list). A stacked PR fixes it in `BasePaginator`.
 - `BasePaginator.hasLoadedPage` and `isInitialized` are `true` after a failed first page (a `null` page is placed and records the query shape), which contradicts their JSDoc. Pre-existing; a live vote after a failed first page is listed in place of the error, as in other lists.
 - Known base-class gap: a `silent` query does not block a second query with the same cursor, so `toTail({ silent: true })` and a `toTail()` started while it runs send two requests for one page (`BasePaginator`, any list).
