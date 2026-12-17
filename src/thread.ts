@@ -15,6 +15,7 @@ import type {
   UserResponse,
 } from './types';
 import { isDoesNotExistError } from './errors';
+import { chatLoggerSystem } from './logger';
 import type { Channel } from './channel';
 import { ChannelWatchStatus } from './channel_state';
 import type { StreamChat } from './client';
@@ -48,6 +49,8 @@ const getCursorFromReplies = (
   );
   return { headward: null, tailward: reachesTail ? null : (oldest?.id ?? null) };
 };
+
+const logger = chatLoggerSystem.getLogger('thread');
 
 export type ThreadState = {
   /** Whether the thread is open and on-screen. While active, new messages are marked read. */
@@ -526,7 +529,12 @@ export class Thread extends WithSubscriptions {
       (nextValue) => ({ active: nextValue.active, isStateStale: nextValue.isStateStale }),
       ({ active, isStateStale }) => {
         if (active && isStateStale) {
-          this.reload();
+          // Nobody awaits this reload. The thread stays stale, so the next activation retries.
+          this.reload().catch((error) => {
+            logger
+              .withExtraTags('reload')
+              .warn('Reloading a stale thread failed.', { error, threadId: this.id });
+          });
         }
       },
     );
