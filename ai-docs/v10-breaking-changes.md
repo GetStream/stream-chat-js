@@ -731,7 +731,7 @@ The removal of the `connection.changed` / `transport.changed` events is owned by
 **Kind:** behavior · **Impact:** medium · **PR:** #1833
 
 - **v9:** socket URL `wsBaseURL/connect?json=<{ user_id, user_details, device, client_request_id }>&api_key&authorization=<token>&stream-auth-type`; first event `health.check` carrying `me`; payload built by `client._buildWSPayload(client_request_id?)`.
-- **v10:** URL `wsBaseURL/api/v2/connect?api_key&stream-auth-type&X-Stream-Client` (plus `urlParams`); the first frame after open is the auth message `{ token, user_details, products: ['chat'] }` (anonymous uses a placeholder token); no `device`, `client_request_id` or `user_id`; hello event `connection.ok` (with `connection_id`, `me`); periodic `health.check` unchanged. `_buildWSPayload` replaced by `_buildWSAuthPayload(token?)`; the frame itself is sent by `@stream-io/ws`.
+- **v10:** URL `wsBaseURL/api/v2/connect?api_key&stream-auth-type&X-Stream-Client` (plus `urlParams`); the first frame after open is the auth message `{ token, user_details, products: ['chat'] }` (anonymous uses a placeholder token); no `device`, `client_request_id` or `user_id`; hello event `connection.ok` (with `connection_id`, `me`); periodic `health.check` unchanged. `_buildWSPayload` replaced by `_buildWSAuthPayload()`; the frame itself is sent by `@stream-io/ws`.
 - **Migrate:** proxies and firewalls must allow `/api/v2/connect` and must not require the token in the URL; seed own-user data from `connection.ok` or the `connectUser` result ([ConnectionOpen](#connection-open)).
 - **Source:** `src/connection/wsConnection/WSConnection.ts`, `src/client.ts:2223-2243` (v10); `src/connection.ts:205-220`, `src/client.ts:3976-3982` (v9)
 
