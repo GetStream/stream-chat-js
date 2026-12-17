@@ -907,7 +907,10 @@ export class MessageIntervalPaginator extends BasePaginator<
       if (!localMessage || !result || !result.targetInterval) {
         this.channel.getClient().notifications.addError({
           message: 'Jump to message unsuccessful',
-          origin: { emitter: 'MessagePaginator.jumpToMessage', context: { messageId } },
+          origin: {
+            emitter: 'MessagePaginator.jumpToMessage',
+            context: { ...this.notificationContext, messageId },
+          },
           options: { type: CORE_NOTIFICATION_TYPE.messageJumpFailed },
         });
         return false;
@@ -952,6 +955,14 @@ export class MessageIntervalPaginator extends BasePaginator<
     });
   }
 
+  private get notificationContext() {
+    return {
+      channel: this.channel,
+      parentMessageId: this.parentMessageId,
+      thread: this.thread,
+    };
+  }
+
   /** Makes `interval` the active interval and publishes `state` for it in one update. */
   private showInterval(
     interval: AnyInterval,
@@ -991,7 +1002,10 @@ export class MessageIntervalPaginator extends BasePaginator<
     if (!latestMessageId) {
       this.channel.getClient().notifications.addError({
         message: 'Jump to latest message unsuccessful',
-        origin: { emitter: 'MessagePaginator.jumpToTheLatestMessage' },
+        origin: {
+          emitter: 'MessagePaginator.jumpToTheLatestMessage',
+          context: this.notificationContext,
+        },
         options: { type: CORE_NOTIFICATION_TYPE.messageJumpToLatestFailed },
       });
       return false;
