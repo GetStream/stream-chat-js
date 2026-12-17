@@ -119,6 +119,8 @@ export type MessageComposerState = {
   id: string;
   draftId: string | null;
   pollId: string | null;
+  /** References to collections (`name:id`) the message carries; the server resolves them on read. */
+  collectionRefs: string[];
   quotedMessage: LocalMessage | null;
   showReplyInChannel: boolean;
   /** Baseline of the message being edited, unchanged during the session (for restore or cancel). */
@@ -174,6 +176,7 @@ const initState = (
 ): MessageComposerState => {
   if (!composition) {
     return {
+      collectionRefs: [],
       draftId: null,
       id: MessageComposer.generateId(),
       pollId: null,
@@ -185,10 +188,14 @@ const initState = (
   }
 
   if (compositionIsScheduledMessage(composition)) {
-    const { poll_id: pollId = null, show_in_channel: showReplyInChannel = false } =
-      composition.message;
+    const {
+      collection_refs: collectionRefs = [],
+      poll_id: pollId = null,
+      show_in_channel: showReplyInChannel = false,
+    } = composition.message;
 
     return {
+      collectionRefs,
       draftId: null,
       id: MessageComposer.generateId(),
       pollId,
@@ -215,6 +222,7 @@ const initState = (
   }
 
   return {
+    collectionRefs: message.collection_refs ?? [],
     draftId,
     id,
     pollId: message.poll_id ?? null,
@@ -437,6 +445,10 @@ export class MessageComposer extends WithSubscriptions {
 
   get pollId() {
     return this.state.getLatestValue().pollId;
+  }
+
+  get collectionRefs() {
+    return this.state.getLatestValue().collectionRefs;
   }
 
   get showReplyInChannel() {
@@ -1043,6 +1055,24 @@ export class MessageComposer extends WithSubscriptions {
     if (quotedMessage && activeCommand && this.isCommandDisabled(activeCommand)) {
       this.textComposer.clearCommand();
     }
+  };
+
+  /**
+   * Sets the collection references (`name:id`) the message carries, without duplicates.
+   * The server resolves them into the message's `collections` on every read.
+   */
+  setCollectionRefs = (collectionRefs: string[]) => {
+    this.state.partialNext({ collectionRefs: [...new Set(collectionRefs)] });
+  };
+
+  addCollectionRef = (collectionRef: string) => {
+    if (this.collectionRefs.includes(collectionRef)) return;
+    this.setCollectionRefs([...this.collectionRefs, collectionRef]);
+  };
+
+  removeCollectionRef = (collectionRef: string) => {
+    if (!this.collectionRefs.includes(collectionRef)) return;
+    this.setCollectionRefs(this.collectionRefs.filter((ref) => ref !== collectionRef));
   };
 
   toggleShowReplyInChannel = () => {

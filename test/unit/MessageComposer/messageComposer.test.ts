@@ -1045,6 +1045,7 @@ describe('MessageComposer', () => {
       const { messageComposer } = setup();
       messageComposer.initState();
       expect(messageComposer.state.getLatestValue()).toEqual({
+        collectionRefs: [],
         id: generateUuidV4Output,
         pollId: null,
         quotedMessage: null,
@@ -1066,6 +1067,7 @@ describe('MessageComposer', () => {
 
       messageComposer.initState({ composition: message });
       expect(messageComposer.state.getLatestValue()).toEqual({
+        collectionRefs: [],
         id: 'test-message-id',
         pollId: null,
         quotedMessage: null,
@@ -1388,6 +1390,7 @@ describe('MessageComposer', () => {
       messageComposer.restore();
 
       expect(messageComposer.state.getLatestValue()).toEqual({
+        collectionRefs: [],
         id: 'edited-message-id',
         pollId: 'test-poll-id',
         quotedMessage: null,
