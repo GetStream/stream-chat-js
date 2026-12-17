@@ -113,6 +113,8 @@ export {
   formatMessage,
 } from './utils';
 export { FixedSizeQueueCache } from './utils/FixedSizeQueueCache';
+export { getMessageCollections } from './utils/collectionRefs';
+export type { MessageCollection, MessageCollectionState } from './utils/collectionRefs';
 export {
   asTimestampNS,
   convertTimestampToDate,
