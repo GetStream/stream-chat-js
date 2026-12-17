@@ -252,6 +252,12 @@ export class Channel extends ChannelApi {
   isTyping: boolean;
   /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
+  /**
+   * Set by a rewind while a query of the channel was in flight, whose response may predate it: once
+   * no query is left, a watched channel reloads and an unwatched one queries its newest page.
+   */
+  private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
+  private _lastRewindAt: TimestampNS | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1597,9 +1603,17 @@ export class Channel extends ChannelApi {
   };
 
   /**
-   * Marks the channel unread from a message.
+   * Marks the channel unread, from a message or as a whole.
    *
-   * @param ...args - `[data, requestOptions]`. `data` holds the mark-unread options;
+   * With a message (`message_id`, `message_timestamp`) or a thread (`thread_id`) in `data`, the
+   * server marks that message and every newer one unread and sends the count. With no `data`, or
+   * none of those fields, it marks the whole channel unread without a message: the unread count
+   * stays 0 and {@link ChannelState.softUnread} becomes true. If the channel already has unread
+   * messages or is already soft unread, the server does nothing and sends no event.
+   *
+   * The server's `notification.mark_unread` event updates the channel state, not this call.
+   *
+   * @param ...args - `[data, requestOptions]`. `data` holds the mark-unread options (optional);
    *   `requestOptions` carries per-request options such as an abort `signal` and is never
    *   serialized into the request.
    * @returns The server response.
@@ -1835,6 +1849,8 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
+      // its request settled before this point, while the guard above still refused a reload
+      this.followUpRewindDuringQuery();
     }
   }
 
@@ -1901,6 +1917,24 @@ export class Channel extends ChannelApi {
     return true;
   }
 
+  /** Whether this channel has already applied a newer rewind than `rewind`. */
+  isOlderThanAppliedRewind(rewind: { created_at: TimestampNS }) {
+    return this._lastRewindAt != null && rewind.created_at < this._lastRewindAt;
+  }
+
+  /**
+   * Counts the messages that were unread after `lastReadAt`. Soft-deleted messages were already
+   * subtracted when they were deleted.
+   */
+  _countUnreadAmong(messages: LocalMessage[], lastReadAt: TimestampNS) {
+    return messages.filter(
+      (message) =>
+        message.type !== 'deleted' &&
+        message.created_at > lastReadAt &&
+        this._countMessageAsUnread(message),
+    ).length;
+  }
+
   /**
    * Counts the unread messages.
    *
@@ -1949,12 +1983,7 @@ export class Channel extends ChannelApi {
   _lowerUnreadCountForDeletedMessages(deletedMessages: LocalMessage[]) {
     const lastRead = this.lastRead();
     if (lastRead == null || this.state.unreadCount === 0) return;
-    const deletedUnread = deletedMessages.filter(
-      (message) =>
-        message.type !== 'deleted' &&
-        message.created_at > lastRead &&
-        this._countMessageAsUnread(message),
-    ).length;
+    const deletedUnread = this._countUnreadAmong(deletedMessages, lastRead);
     if (deletedUnread > 0) {
       this._setOwnUnreadCount(Math.max(0, this.state.unreadCount - deletedUnread));
     }
@@ -2212,7 +2241,43 @@ export class Channel extends ChannelApi {
       return await run();
     } finally {
       this._channelQueriesInFlight -= 1;
+      this.followUpRewindDuringQuery();
     }
+  }
+
+  /** Runs what a rewind during a query asked for, once no query or reload of the channel is left. */
+  private followUpRewindDuringQuery() {
+    const followUp = this._rewoundDuringQuery;
+    if (!followUp || this.isQueryingChannel || this._reloading) return;
+    this._rewoundDuringQuery = null;
+    if (this.pendingDisposal) return;
+    runDetached(
+      followUp === 'reload'
+        ? this.reloadAfterRewind()
+        : this.queryNewestPageWithoutWatch(),
+      {
+        context: 'rewoundDuringQuery',
+      },
+    );
+  }
+
+  /**
+   * Reloads, then routes the channel through the lists again, since the reload may correct its
+   * unread count.
+   */
+  private async reloadAfterRewind() {
+    await this.reload();
+    if (this.pendingDisposal || this.supersededBy) return;
+    this.getClient().channelManager.ingestChannel(this);
+  }
+
+  /** Queries the newest page and places it without starting a watch. */
+  private queryNewestPageWithoutWatch() {
+    return this.runChannelQuery(
+      { state: true, watch: false, presence: false },
+      undefined,
+      { placeMessages: true },
+    );
   }
 
   /**
@@ -2641,6 +2706,31 @@ export class Channel extends ChannelApi {
     return true;
   }
 
+  /**
+   * Clears the current user's `soft_unread` flag (`state.softUnread`) on their read entry. Only
+   * updates an existing entry and publishes nothing when the flag is already off. Returns whether
+   * the flag was cleared.
+   *
+   * @internal
+   */
+  _clearOwnSoftUnread(): boolean {
+    if (this.pendingDisposal) return false;
+
+    const userId = this.getClient().userId;
+    if (!userId) return false;
+
+    const currentUserReadState = this.state.read[userId];
+    if (!currentUserReadState?.soft_unread) return false;
+
+    this._upsertReadState(
+      userId,
+      () => ({ ...currentUserReadState, soft_unread: false }),
+      { changedUserIds: [userId] },
+    );
+
+    return true;
+  }
+
   _handleChannelEvent(event: Event) {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const channel = this;
@@ -2717,6 +2807,12 @@ export class Channel extends ChannelApi {
                 first_unread_message_id: undefined,
                 user: eventUser,
                 unread_messages: 0,
+                // The server drops the mark without a message on every read. `message.read_locally`
+                // is no server read, so it keeps the flag. Only the own row ever carries it.
+                ...(event.type !== 'message.read_locally' &&
+                currentUserReadState?.soft_unread
+                  ? { soft_unread: false }
+                  : {}),
               };
             },
             { changedUserIds: [eventUser.id] },
@@ -2852,9 +2948,9 @@ export class Channel extends ChannelApi {
 
           // The own row bumps only for a message that counts as unread and arrives outside the live
           // view (the SDK marks it read there). Other users' rows always bump: they are receipt data.
+          const countsForOwnUser = this._countMessageAsUnread(event.message);
           const countsAsOwnUnread =
-            !this.messagePaginator.isViewingLive &&
-            this._countMessageAsUnread(event.message);
+            !this.messagePaginator.isViewingLive && countsForOwnUser;
 
           if (event.user?.id) {
             const eventUser = event.user;
@@ -2887,6 +2983,11 @@ export class Channel extends ChannelApi {
                       unread_messages:
                         (currentReadState[userId]?.unread_messages ?? 0) + 1,
                     };
+                    // The server drops the mark without a message when it counts a message for
+                    // the user: the flag goes in the same write that sets the count.
+                    if (userId === ownUserId && nextReadState[userId].soft_unread) {
+                      nextReadState[userId].soft_unread = false;
+                    }
                   }
                 }
 
@@ -2912,6 +3013,11 @@ export class Channel extends ChannelApi {
               this.messagePaginator.unreadStateSnapshot.getLatestValue();
             this.messagePaginator.setUnreadSnapshot({ unreadCount: unreadCount + 1 });
           }
+
+          // The server drops the mark without a message for every message it counts for the user,
+          // also while the user views the channel live (no count bump above). A no-op when the
+          // count bump already cleared it.
+          if (countsForOwnUser) this._clearOwnSoftUnread();
 
           client.syncDeliveredCandidates([this]);
         }
@@ -2967,6 +3073,61 @@ export class Channel extends ChannelApi {
           this.pinnedMessagesPaginator.ingestItem(formattedMessage);
         }
 
+        break;
+      }
+      // `channel.rewound` reaches watchers, `notification.channel_rewound` the members that are
+      // connected but not watching. Both carry every range the channel's rewinds hid. The event's
+      // `unread_count` is the user's total.
+      case 'channel.rewound':
+      case 'notification.channel_rewound': {
+        // rewind events can arrive out of order, and an older one's ranges are part of the newer one's
+        const { rewind } = event;
+        if (
+          rewind &&
+          this._lastRewindAt != null &&
+          rewind.created_at <= this._lastRewindAt
+        )
+          break;
+        if (event.channel) channel.data = { ...channel.data, ...event.channel };
+        if (!rewind) break;
+        this._lastRewindAt = rewind.created_at;
+        const hiddenRanges = event.hidden_ranges ?? [];
+        const { removed, removedFromHead, serverMessageLeft } =
+          this.messagePaginator.rewind(hiddenRanges);
+        // the newest visible message may not be loaded, so its time comes from the channel
+        this.messagePaginator.setQueriedLatestMessageAt(
+          event.channel?.last_message_at ?? null,
+        );
+        this.messagePaginator.forgetInUnreadSnapshot(removed);
+        this.pinnedMessagesPaginator.rewind(hiddenRanges);
+        if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
+        // only sent to non-watchers
+        if (
+          event.type === 'notification.channel_rewound' &&
+          event.unread_messages != null
+        ) {
+          this._setOwnUnreadCount(event.unread_messages);
+        }
+
+        if (this.isQueryingChannel) {
+          // a response in flight may predate the rewind and place hidden messages again
+          this._rewoundDuringQuery =
+            event.type === 'channel.rewound'
+              ? 'reload'
+              : (this._rewoundDuringQuery ?? 'queryNewestPage');
+          break;
+        }
+        // backfill only when no server message is left loaded; a reload would watch, so
+        // non-watchers query instead
+        const emptiedHead = removedFromHead && !serverMessageLeft;
+        const serverHasMessages = event.channel?.last_message_at != null;
+        if (!emptiedHead || !serverHasMessages) break;
+        runDetached(
+          event.type === 'channel.rewound'
+            ? this.reloadAfterRewind()
+            : this.queryNewestPageWithoutWatch(),
+          { context: 'channelRewound' },
+        );
         break;
       }
       case 'member.added':
@@ -3034,22 +3195,36 @@ export class Channel extends ChannelApi {
       }
       case 'notification.mark_unread': {
         const ownMessage = event.user?.id === this.getClient().user?.id;
-        if (!ownMessage || !event.user || event.last_read_at == null) break;
+        // A thread's mark unread is the `thread` object's business, not the channel's row.
+        if (!ownMessage || !event.user || event.thread_id) break;
         const eventUser = event.user;
         const lastReadAt = event.last_read_at;
         const unreadCount = event.unread_messages ?? 0;
+        const softUnread = event.soft_unread === true;
         this._upsertReadState(
           eventUser.id,
           (currentUserReadState) => ({
             ...currentUserReadState,
             first_unread_message_id: event.first_unread_message_id,
-            last_read: lastReadAt,
-            last_read_message_id: event.last_read_message_id,
+            // A mark without a message leaves `last_read_at` and `last_read_message_id` out when
+            // the server holds no read time for the user: the read position stays where it is
+            // (the epoch, nothing read, when there is no row).
+            last_read: lastReadAt ?? currentUserReadState?.last_read ?? asTimestampNS(0),
+            last_read_message_id:
+              lastReadAt != null
+                ? event.last_read_message_id
+                : currentUserReadState?.last_read_message_id,
             user: eventUser,
             unread_messages: unreadCount,
+            // A mark from a message drops the flag on the server, and its event leaves it out.
+            soft_unread: softUnread,
           }),
           { changedUserIds: [eventUser.id] },
         );
+
+        // A mark without a message makes no message unread: the snapshot behind the "unread
+        // messages" separator stays as it is.
+        if (softUnread) break;
 
         this.messagePaginator.setUnreadSnapshot({
           firstUnreadMessageId:
@@ -3060,6 +3235,11 @@ export class Channel extends ChannelApi {
         });
         break;
       }
+      case 'notification.soft_unread_cleared':
+        // Sent to all the user's connections after their own message or reaction, or a truncation,
+        // dropped the mark without a message. Not a read: the count and read position stay.
+        this._clearOwnSoftUnread();
+        break;
       case 'channel.updated':
         if (event.channel) {
           const isFrozenChanged =
@@ -3291,6 +3471,7 @@ export class Channel extends ChannelApi {
           last_read_message_id: read.last_read_message_id,
           unread_messages: read.unread_messages ?? 0,
           user: read.user,
+          ...(read.soft_unread ? { soft_unread: true } : {}),
         };
       }
     }

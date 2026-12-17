@@ -27,6 +27,12 @@ type ChannelReadStatus = Record<
     /** Unix nanoseconds, as the API sends it. */
     last_delivered_at?: TimestampNS;
     last_delivered_message_id?: string;
+    /**
+     * The user marked the whole channel unread without picking a message (the server's
+     * `soft_unread`). Set only on the current user's entry. Read it as
+     * {@link ChannelState.softUnread}.
+     */
+    soft_unread?: boolean;
   }
 >;
 
@@ -240,6 +246,25 @@ export class ChannelState extends StateStore<ChannelStateData> {
     const userId = this._channel?._client?.userId;
     if (!userId) return 0;
     return this.getLatestValue().read[userId]?.unread_messages ?? 0;
+  }
+
+  /**
+   * The user marked the whole channel unread without picking a message (the server's
+   * `soft_unread`): the channel is unread with an unread count of 0.
+   */
+  get softUnread() {
+    // `_client` is read directly, as in `unreadCount`.
+    const userId = this._channel?._client?.userId;
+    if (!userId) return false;
+    return this.getLatestValue().read[userId]?.soft_unread === true;
+  }
+
+  /**
+   * Whether the channel is unread for the current user: it has an unread count, or the user marked
+   * it unread without a message ({@link ChannelState.softUnread}). The server's `has_unread`.
+   */
+  get hasUnread() {
+    return this.unreadCount > 0 || this.softUnread;
   }
 
   get membership() {
