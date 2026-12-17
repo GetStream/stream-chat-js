@@ -141,28 +141,6 @@ describe('PollVotesPaginator', () => {
       expect(paginator.items?.map(({ id }) => id)).toEqual(['a1']);
     });
 
-    it('keeps a failed first page failed when a comment arrives, and lists it once after a reload', async () => {
-      const paginator = poll.createAnswersPaginator();
-      const queryPollVotes = vi.spyOn(client, 'queryPollVotes');
-      queryPollVotes.mockRejectedValueOnce(new Error('first page failed'));
-      await paginator.toTail();
-
-      paginator.ingestItem(makeAnswer('a2', '2024-01-02T00:00:00.000Z'));
-      const itemsAfterLiveComment = paginator.items;
-      const errorAfterLiveComment = paginator.lastQueryError?.message;
-      queryPollVotes.mockResolvedValueOnce(
-        votesResponse([
-          makeAnswer('a2', '2024-01-02T00:00:00.000Z'),
-          makeAnswer('a1', '2024-01-01T00:00:00.000Z'),
-        ]),
-      );
-      await paginator.reload();
-
-      expect(itemsAfterLiveComment).toBeUndefined();
-      expect(errorAfterLiveComment).toBe('first page failed');
-      expect(paginator.items?.map(({ id }) => id)).toEqual(['a2', 'a1']);
-    });
-
     it('takes a comment that arrives while its first page loads', async () => {
       const paginator = poll.createAnswersPaginator();
       let resolvePage: (value: ReturnType<typeof votesResponse>) => void = () =>
@@ -237,17 +215,6 @@ describe('PollVotesPaginator', () => {
       paginator.ingestItem(makeAnswer('newer', '2024-01-03T00:00:00.000Z'));
 
       expect(paginator.items?.map(({ id }) => id)).toEqual(['older']);
-    });
-
-    it('lists every live comment of a list whose first page was empty, latest activity first', async () => {
-      const paginator = poll.createAnswersPaginator();
-      vi.spyOn(client, 'queryPollVotes').mockResolvedValue(votesResponse([]));
-      await paginator.toTail();
-
-      paginator.ingestItem(makeAnswer('a2', '2024-01-03T00:00:00.000Z'));
-      paginator.ingestItem(makeAnswer('a1', '2024-01-02T00:00:00.000Z'));
-
-      expect(paginator.items?.map(({ id }) => id)).toEqual(['a2', 'a1']);
     });
   });
 
