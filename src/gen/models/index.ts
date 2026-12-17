@@ -1,6 +1,7 @@
 import type {
   CustomAttachmentData,
   CustomChannelData,
+  CustomCollectionData,
   CustomEventData,
   CustomMemberData,
   CustomMessageData,
@@ -4056,7 +4057,7 @@ export interface EnrichedCollectionResponse {
   /**
    * Custom data for the collection
    */
-  custom?: Record<string, any>;
+  custom?: CustomCollectionData;
 }
 
 export interface EnrichedReaction {

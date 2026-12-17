@@ -93,6 +93,7 @@ export * from './LiveLocationManager';
 export type {
   CustomAttachmentData,
   CustomChannelData,
+  CustomCollectionData,
   CustomEventData,
   CustomEventTypes,
   CustomMemberData,
