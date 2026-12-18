@@ -96,6 +96,10 @@ const DEFAULT_PAGE_LIMIT = 50;
 const DEFAULT_SORT: SortParamRequest[] = [{ field: 'created_at', direction: -1 }];
 const DEFAULT_ITEM_ORDER: SortParamRequest[] = [{ field: 'created_at', direction: 1 }];
 
+/**
+ * Replaces the mark-read request for a thread. Not called while the thread's channel has
+ * `markReadEnabled` false.
+ */
 export type CustomThreadMarkReadRequestFn = (params: {
   thread: Thread;
   options?: MarkReadRequest;

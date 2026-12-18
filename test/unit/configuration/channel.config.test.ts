@@ -478,7 +478,7 @@ describe("the 'channel' configuration key", () => {
       const channel = withServerConfig({ read_events: true });
       channel.initialized = true;
 
-      await expect(channel.markRead()).rejects.toThrow('Read events are disabled');
+      await expect(channel.markRead()).rejects.toThrow('The user has no read state');
     });
 
     describe('read events off', () => {
@@ -502,7 +502,7 @@ describe("the 'channel' configuration key", () => {
         channel.initialized = true;
         channel.data = {
           ...channel.data,
-          own_capabilities: capability ? ['read-events'] : [],
+          own_capabilities: capability ? ['read-events', 'mark-read'] : [],
         } as never;
         return channel;
       };
@@ -560,6 +560,170 @@ describe("the 'channel' configuration key", () => {
 
         expect(request).not.toHaveBeenCalled();
         expect(channel.countUnread()).toBe(0);
+      });
+    });
+
+    describe('mark-read capability', () => {
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      // The server grants `read-events` to everyone in a channel type with read events on, and
+      // `mark-read` only to active members. `mark-read` is not in the generated
+      // `ChannelOwnCapability` union yet.
+      const MEMBER = ['read-events', 'mark-read'];
+      const WITHOUT_MARK_READ = ['read-events'];
+
+      const withCapabilities = (
+        ownCapabilities: string[] | undefined,
+        { localUnreadCountEnabled = false }: { localUnreadCountEnabled?: boolean } = {},
+      ) => {
+        client.config.set({ channel: { readEvents: { localUnreadCountEnabled } } });
+        const channel = withServerConfig({ read_events: true });
+        channel.initialized = true;
+        channel.data = { ...channel.data, own_capabilities: ownCapabilities } as never;
+        return channel;
+      };
+      const spyRequests = () => ({
+        markRead: vi
+          .spyOn(ChannelApi.prototype, 'markRead')
+          .mockResolvedValue({} as never),
+        markUnread: vi
+          .spyOn(ChannelApi.prototype, 'markUnread')
+          .mockResolvedValue({} as never),
+      });
+      const receiveMessageFromOtherUser = (channel: Channel) =>
+        channel._handleChannelEvent({
+          type: 'message.new',
+          user: { id: 'other' },
+          message: generateMsg({ user: { id: 'other' } }),
+        } as never);
+
+      // Anonymous users, non-members and users who rejected an invite all reach the client as the
+      // same capability list: `read-events` without `mark-read`. Only that list drives the gate.
+      describe('a user without mark-read (anonymous, non-member, rejected invite)', () => {
+        const setup = () => withCapabilities(WITHOUT_MARK_READ);
+
+        it('keeps readEventsEnabled while markReadEnabled is false', () => {
+          const channel = setup();
+
+          expect(channel.readEventsEnabled).toBe(true);
+          expect(channel.markReadEnabled).toBe(false);
+        });
+
+        it('refuses markRead and markUnread without a request', async () => {
+          const requests = spyRequests();
+          const channel = setup();
+
+          await expect(channel.markRead()).rejects.toThrow('mark-read');
+          await expect(channel.markUnread({ message_id: 'm1' })).rejects.toThrow(
+            'mark-read',
+          );
+
+          expect(requests.markRead).not.toHaveBeenCalled();
+          expect(requests.markUnread).not.toHaveBeenCalled();
+        });
+
+        it('sends nothing through the reporter', async () => {
+          const requests = spyRequests();
+          const channel = setup();
+
+          await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+          expect(requests.markRead).not.toHaveBeenCalled();
+        });
+
+        it('does not count unread messages', () => {
+          const channel = setup();
+
+          receiveMessageFromOtherUser(channel);
+
+          expect(channel.countUnread()).toBe(0);
+        });
+      });
+
+      describe('a member (with mark-read)', () => {
+        it('marks read and unread', async () => {
+          const requests = spyRequests();
+          const channel = withCapabilities(MEMBER);
+
+          expect(channel.markReadEnabled).toBe(true);
+          await channel.markRead();
+          await channel.markUnread({ message_id: 'm1' });
+          await channel.markReadViaReporter();
+
+          expect(requests.markRead).toHaveBeenCalledTimes(2);
+          expect(requests.markUnread).toHaveBeenCalledTimes(1);
+        });
+
+        it('counts unread messages', () => {
+          const channel = withCapabilities(MEMBER);
+
+          receiveMessageFromOtherUser(channel);
+
+          expect(channel.countUnread()).toBe(1);
+        });
+      });
+
+      describe('own capabilities not loaded yet', () => {
+        it('still sends the request and counts unread messages', async () => {
+          const requests = spyRequests();
+          const channel = withCapabilities(undefined);
+
+          expect(channel.markReadEnabled).toBe(true);
+          receiveMessageFromOtherUser(channel);
+          expect(channel.countUnread()).toBe(1);
+
+          await channel.markReadViaReporter();
+
+          expect(requests.markRead).toHaveBeenCalledTimes(1);
+        });
+      });
+
+      it('lets localUnreadCountEnabled count locally while markReadEnabled is false', async () => {
+        const requests = spyRequests();
+        const channel = withCapabilities(WITHOUT_MARK_READ, {
+          localUnreadCountEnabled: true,
+        });
+
+        expect(channel.readEventsEnabled).toBe(true);
+        receiveMessageFromOtherUser(channel);
+        expect(channel.countUnread()).toBe(1);
+
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(requests.markRead).not.toHaveBeenCalled();
+        expect(channel.countUnread()).toBe(0);
+      });
+    });
+
+    describe('mark-delivered capability', () => {
+      // The server grants `mark-delivered` only to members, invitees included. It is not in the
+      // generated `ChannelOwnCapability` union yet.
+      const withCapabilities = (
+        ownCapabilities: string[] | undefined,
+        deliveryEvents = true,
+      ) => {
+        const channel = withServerConfig({ delivery_events: deliveryEvents });
+        channel.data = { ...channel.data, own_capabilities: ownCapabilities } as never;
+        return channel;
+      };
+
+      it.each([
+        { expected: true, ownCapabilities: ['delivery-events', 'mark-delivered'] },
+        { expected: false, ownCapabilities: ['delivery-events'] },
+        { expected: true, ownCapabilities: undefined },
+      ])(
+        'markDeliveredEnabled is $expected for own capabilities $ownCapabilities',
+        ({ expected, ownCapabilities }) => {
+          expect(withCapabilities(ownCapabilities).markDeliveredEnabled).toBe(expected);
+        },
+      );
+
+      it('is false with mark-delivered while the channel type has delivery events off', () => {
+        const channel = withCapabilities(['mark-delivered'], false);
+
+        expect(channel.markDeliveredEnabled).toBe(false);
       });
     });
 

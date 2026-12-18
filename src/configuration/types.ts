@@ -89,14 +89,14 @@ export type ChannelDeclarativeConfig = {
   scheduledMessagesPaginator?: ImportedDeclarativePaginatorConfig;
   /** Typing indicators, ANDed with the channel type's `typing_events`. */
   typingEvents?: Partial<ChannelConfig['typingEvents']>;
-  /** Read receipts, ANDed with the channel type's `read_events`. */
+  /** The user's own read state in the channel, ANDed with the channel type's `read_events`. */
   readEvents?: Partial<ChannelConfig['readEvents']>;
   /** Threaded replies, ANDed with the channel type's `replies`. */
   replies?: Partial<ChannelConfig['replies']>;
   /** Message reminders, ANDed with the channel type's `user_message_reminders`. */
   userMessageReminders?: Partial<ChannelConfig['userMessageReminders']>;
   scheduledMessages?: Partial<ChannelConfig['scheduledMessages']>;
-  /** Delivery receipts, ANDed with the channel type's `delivery_events`. */
+  /** Delivery reports, ANDed with the channel type's `delivery_events`. */
   deliveryEvents?: Partial<ChannelConfig['deliveryEvents']>;
   // `commands` and `mark_types` are absent: the server owns the lists.
 };
