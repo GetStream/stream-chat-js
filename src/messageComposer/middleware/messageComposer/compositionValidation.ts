@@ -25,6 +25,7 @@ const getDisabledRawCommand = (
   if (rawCommand && composer.isCommandDisabled(rawCommand)) {
     return rawCommand;
   }
+  return undefined;
 };
 
 export const createCompositionValidationMiddleware = (

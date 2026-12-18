@@ -1896,6 +1896,7 @@ export class Channel extends ChannelApi {
     if (userId) {
       return this.state.read[userId] ? this.state.read[userId].last_read : null;
     }
+    return undefined;
   }
 
   _countMessageAsUnread(message: LocalMessage | MessageResponse) {

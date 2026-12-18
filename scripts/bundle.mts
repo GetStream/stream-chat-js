@@ -39,7 +39,7 @@ const commonBuildOptions = {
   },
   bundle: true,
   metafile: true,
-  target: 'ES2020',
+  target: 'ES2022',
   sourcemap: watchModeEnabled ? 'inline' : 'linked',
   define: {
     'process.env.PKG_VERSION': JSON.stringify(version),

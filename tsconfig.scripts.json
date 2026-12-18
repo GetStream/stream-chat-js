@@ -13,12 +13,15 @@
     "rootDir": ".",
     "emitDeclarationOnly": false,
     "declaration": false,
+    "declarationMap": false,
     // These scripts run under Node directly, not through a bundler, so resolution has to match Node's
     // own -- which is what makes `import ... with { type: 'json' }` and `.mjs` specifiers resolve.
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "lib": ["ES2023"],
-    "types": ["node"]
+    "types": ["node"],
+    // `bundle.mts` imports `get-package-version.mjs`; its types are inferred from the JS.
+    "allowJs": true
   },
   "include": ["./scripts/**/*.mts"]
 }

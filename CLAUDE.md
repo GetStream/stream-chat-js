@@ -209,11 +209,11 @@ The consumer-facing delta is `ai-docs/v10-breaking-changes.md#notifications`; th
 
 ## Conventions to preserve
 
-- ESLint uses the flat config (`eslint.config.mjs`); `yarn eslint` runs with `--max-warnings 0`. The pre-commit hook (`.husky/pre-commit` → `lint-staged`) enforces this on staged files. Don't disable rules broadly — scope and justify any `eslint-disable`.
+- ESLint uses the flat config (`eslint.config.mjs`), built on the shared `@stream-io/js-config` layers (TypeScript and Prettier configs extend its presets too); `yarn eslint` runs with `--max-warnings 0`. The pre-commit hook (`.husky/pre-commit` → `lint-staged`) enforces this on staged files. Don't disable rules broadly — scope and justify any `eslint-disable`.
 - `@typescript-eslint/consistent-type-imports` is enabled — use `import type` for type-only imports.
 - `@typescript-eslint/no-non-null-assertion` is **error** — never use `foo!`.
 - `sort-imports` is on with `ignoreDeclarationSort: true` and `ignoreCase: true` — declaration order is free, but **named-member order within an import is enforced**. Prettier handles the rest of formatting.
-- `import/no-extraneous-dependencies` is **error** for `peerDependencies: false` and `optionalDependencies: false`. Don't add peer/optional deps as runtime imports.
+- `import-x/no-extraneous-dependencies` is **error** for `peerDependencies: false` and `optionalDependencies: false`. Don't add peer/optional deps as runtime imports.
 - Use the in-repo `mergeWith` (`src/utils/mergeWith/`) for deep merges (config merging in composer/notifications etc.). Don't pull in lodash.
 - Conventional Commits are enforced via commitlint on `commit-msg`. Releases are automated via semantic-release (`.releaserc.json`) from commit messages — **never bump the version manually**. The release config additionally promotes `chore(deps)` and `refactor` to **patch** releases (not no-op).
 - The Vitest config sets `restoreMocks: true` to restore Jest/Vitest-3-style spy behavior under Vitest 4 (each `vi.spyOn` resets between tests). Don't rely on accumulated spy state across tests.

@@ -75,6 +75,7 @@ export class ReminderTimer {
       this.reminder.refreshTimeLeft();
       this.init();
     }, timeoutLength);
+    return undefined;
   };
 
   clear = () => {
