@@ -8,7 +8,7 @@
  * - `prereleaseNumber` is the number of that trailing `.N` (`35`), or `null` when there is none.
  * - `raw` is the version string exactly as it was given.
  *
- * Outside the esbuild bundles (unit tests, code importing `src/` directly) no version is injected,
+ * Outside the SDK bundles (unit tests, code importing `src/` directly) no version is injected,
  * and the value is that of the `package.json` placeholder, `0.0.0-development`.
  */
 export type StreamChatVersion = Readonly<{
@@ -50,7 +50,7 @@ export const parseVersion = (raw: string | undefined): StreamChatVersion => {
 };
 
 /**
- * The version esbuild's `define` injected, or `undefined` outside the bundles.
+ * The version Vite's `define` injected, or `undefined` outside the bundles.
  *
  * Keep `process.env.PKG_VERSION` spelled out exactly: `define` replaces that expression and no
  * other (a destructure or `globalThis.process` would ship the fallback). A `typeof process` guard
@@ -69,7 +69,7 @@ export const readInjectedVersion = (): string | undefined => {
 };
 
 /**
- * The bundle esbuild's `define` injected (`node-cjs`, `browser-cjs`, `browser-esm`), or `undefined`
+ * The bundle Vite's `define` injected (`node-cjs`, `browser-cjs`, `browser-esm`), or `undefined`
  * outside the bundles. Same spelling rule as {@link readInjectedVersion}.
  *
  * @internal
@@ -87,7 +87,7 @@ export const readInjectedClientBundle = (): string | undefined => {
  * checking which core it runs against). To find out whether one specific API exists, checking for
  * the API itself (`'method' in client`) is more precise.
  *
- * Only the esbuild bundles carry the real version. Imported any other way (`src/` through an alias,
+ * Only the SDK bundles carry the real version. Imported any other way (`src/` through an alias,
  * a linked checkout) it is `0.0.0-development`, so `major === 0` means **unknown**, not old: a
  * feature check should treat it as "assume the newest behaviour" rather than take a legacy path.
  *
