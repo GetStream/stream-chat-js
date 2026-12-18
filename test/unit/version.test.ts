@@ -1,7 +1,7 @@
 import { fileURLToPath } from 'node:url';
 
-import { build } from 'esbuild';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { build } from 'vite';
+import { afterEach, assert, describe, expect, it, vi } from 'vitest';
 
 import * as root from '../../src';
 import { parseVersion, readInjectedVersion } from '../../src/version';
@@ -173,17 +173,22 @@ describe('version', () => {
   // `#__PURE__` annotations let their bundler remove an unused `version`.
   it('is removed by a bundler when nothing imports it', async () => {
     const result = await build({
-      stdin: {
-        contents:
-          "import { parseVersion } from './src/version'; console.log(parseVersion);",
-        loader: 'ts',
-        resolveDir: fileURLToPath(new URL('../..', import.meta.url)),
+      configFile: false,
+      envDir: false,
+      logLevel: 'silent',
+      build: {
+        lib: {
+          entry: fileURLToPath(new URL('./fixtures/parse-version.ts', import.meta.url)),
+          formats: ['es'],
+        },
+        minify: false,
+        write: false,
       },
-      bundle: true,
-      format: 'esm',
-      write: false,
     });
-
-    expect(result.outputFiles[0].text).not.toContain('readInjectedVersion');
+    const [bundle] = [result].flat();
+    assert('output' in bundle);
+    const [chunk] = bundle.output;
+    expect(chunk.code).toContain('parseVersion');
+    expect(chunk.code).not.toContain('readInjectedVersion');
   });
 });

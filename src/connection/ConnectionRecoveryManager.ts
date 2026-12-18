@@ -186,7 +186,7 @@ export class ConnectionRecoveryManager extends WithSubscriptions {
   private markInactiveThreadsStale() {
     for (const thread of this.client.threads.registeredThreads) {
       const { active, isStateStale } = thread.state.getLatestValue();
-      if (!active && !isStateStale) thread.state.partialNext({ isStateStale: true });
+      if (!active && !isStateStale) thread.markStale();
     }
   }
 

@@ -11,6 +11,7 @@ import {
   formatMessage,
   MarkDeliveredResponse,
   MarkReadResponse,
+  type ChannelMemberResponse,
   StreamAPIError,
   StreamChat,
   StreamResponse,
@@ -48,6 +49,16 @@ const setLatest = (channel: Channel, msgs: ReturnType<typeof mkMsg>[]) => {
   }
 };
 
+// An initialized channel the user is a member of, as a channel query leaves it: the response
+// carries the user's membership.
+const initializeAsMember = (target: Channel) => {
+  target.initialized = true;
+  target.state.membership = {
+    user: ownUser,
+    user_id: ownUser.id,
+  } as ChannelMemberResponse;
+};
+
 describe('MessageDeliveryReporter', () => {
   let client: StreamChat;
   let channel: Channel;
@@ -60,7 +71,7 @@ describe('MessageDeliveryReporter', () => {
     (client as any).user.privacy_settings = { delivery_receipts: { enabled: undefined } };
 
     channel = client.channelManager.ensure({ type: channelType, id: channelId });
-    channel.initialized = true;
+    initializeAsMember(channel);
     client.channelServerConfigs[channel.cid] = {
       created_at: '',
       delivery_events: true,
@@ -186,7 +197,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: i.toString(),
       });
-      channel.initialized = true;
+      initializeAsMember(channel);
       setLatest(channel, [mkMsg('m1', '2025-01-01T10:00:00Z')]);
       (channel.state as any).read['me'] = {
         last_read: convertDateToTimestamp(new Date('2025-01-01T09:00:00Z')),
@@ -296,7 +307,7 @@ describe('MessageDeliveryReporter', () => {
       client,
       threadData: generateThreadResponse(channelResponse, parent),
     });
-    thread.channel.initialized = true;
+    initializeAsMember(thread.channel);
     // Grant delivery permission so we exercise the thread branch of
     // `getNextDeliveryReportCandidate`, not the earlier permission gate.
     client.channelServerConfigs[thread.channel.cid] = {
@@ -389,12 +400,12 @@ describe('MessageDeliveryReporter', () => {
       .mockResolvedValueOnce({ ok: true } as any); // second request
 
     const ch1 = client.channelManager.ensure({ type: 'messaging', id: 'ch1' });
-    ch1.initialized = true;
+    initializeAsMember(ch1);
     (ch1.state as any).read['me'] = { last_read: convertDateToTimestamp(new Date(0)) };
     setLatest(ch1, [mkMsg('m1', 1000)]);
 
     const ch2 = client.channelManager.ensure({ type: 'messaging', id: 'ch2' });
-    ch2.initialized = true;
+    initializeAsMember(ch2);
 
     client.channelServerConfigs[ch1.cid] = {
       created_at: '',
@@ -525,7 +536,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: 'noReadEvents',
       });
-      localChannel.initialized = true;
+      initializeAsMember(localChannel);
     });
 
     it('clears the unread count without a request when unread is counted locally', async () => {
@@ -650,7 +661,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: (i + startId).toString(),
       });
-      channel.initialized = true;
+      initializeAsMember(channel);
       setLatest(channel, [mkMsg('m1', '2025-01-01T10:00:00Z')]);
       (channel.state as any).read['me'] = {
         last_read: convertDateToTimestamp(new Date('2025-01-01T09:00:00Z')),
@@ -1077,6 +1088,439 @@ describe('MessageDeliveryReporter', () => {
       expect(markedCollections(spy)).toEqual([channel, otherChannel]);
       vi.advanceTimersByTime(1000);
       expect(markedCollections(spy)).toEqual([channel, otherChannel, channel]);
+    });
+  });
+
+  // The server answers mark-read and mark-delivered from a user with no active membership in the
+  // channel with a 200 that stores nothing, so no request goes out for them.
+  describe('user without an active membership', () => {
+    const makeThread = () =>
+      new Thread({
+        client,
+        threadData: generateThreadResponse(
+          { type: channelType, id: channelId, cid: channel.cid },
+          mkMsg('parent', 1000),
+        ),
+      });
+
+    const spyOnMarkRead = () =>
+      vi.spyOn(channel, 'markRead').mockResolvedValue({} as any);
+
+    const ensureMemberOrNot = (id: string, isMember: boolean) => {
+      client.channelServerConfigs[`${channelType}:${id}`] = {
+        created_at: '',
+        delivery_events: true,
+        read_events: true,
+        reminders: false,
+        updated_at: '',
+      };
+      const ensured = client.channelManager.ensure({ type: channelType, id });
+      if (isMember) initializeAsMember(ensured);
+      else ensured.initialized = true;
+      (ensured.state as any).read['me'] = {
+        last_read: convertDateToTimestamp(new Date(0)),
+      };
+      setLatest(ensured, [mkMsg(`${id}-m1`, 1000)]);
+      return ensured;
+    };
+
+    describe('sends no read request', () => {
+      it('for an anonymous user', async () => {
+        // What `client.connectAnonymousUser()` sets up: an anonymous user has no membership.
+        await client.tokenManager.setTokenOrProvider('', { anon: true, id: 'me' });
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        expect(client.anonymous).toBe(true);
+        expect(channel.readEventsEnabled).toBe(true);
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('for a signed-in user who is not a member', async () => {
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        expect(client.anonymous).toBe(false);
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('for a user who rejected the invite', async () => {
+        channel.state.membership = {
+          invite_rejected_at: convertDateToTimestamp(new Date(1000)),
+          invited: true,
+          user: ownUser,
+          user_id: ownUser.id,
+        } as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('once member.removed removes the user', async () => {
+        const markReadSpy = spyOnMarkRead();
+        client.dispatchEvent({
+          cid: channel.cid,
+          member: { user: ownUser, user_id: ownUser.id },
+          type: 'member.removed',
+          user: otherUser,
+        } as any);
+
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('for a thread of a channel the user is not a member of', async () => {
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        await expect(
+          client.messageDeliveryReporter.markRead(makeThread()),
+        ).resolves.toBeNull();
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('from the throttled mark-read', async () => {
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        client.messageDeliveryReporter.throttledMarkRead(channel);
+        await vi.advanceTimersByTimeAsync(1000);
+
+        expect(markReadSpy).not.toHaveBeenCalled();
+      });
+
+      it('through a registered markReadRequest handler', async () => {
+        channel.state.membership = {} as ChannelMemberResponse;
+        const handler = vi.fn(async () => ({ event: {} }) as any);
+        channel.configState.partialNext({
+          requestHandlers: { markReadRequest: handler },
+        });
+
+        await expect(channel.markReadViaReporter()).resolves.toBeNull();
+
+        expect(handler).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('still sends the read request', () => {
+      it('for a pending invite, which the server counts as a member', async () => {
+        channel.state.membership = {
+          invited: true,
+          user: ownUser,
+          user_id: ownUser.id,
+        } as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        await channel.markReadViaReporter();
+
+        expect(markReadSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('once member.added adds the user', async () => {
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+        client.dispatchEvent({
+          cid: channel.cid,
+          member: { user: ownUser, user_id: ownUser.id },
+          type: 'member.added',
+          user: otherUser,
+        } as any);
+
+        await channel.markReadViaReporter();
+
+        expect(markReadSpy).toHaveBeenCalledTimes(1);
+      });
+
+      it('in a channel not initialized yet, whose membership may not be loaded', async () => {
+        channel.initialized = false;
+        channel.state.membership = {} as ChannelMemberResponse;
+        const markReadSpy = spyOnMarkRead();
+
+        await channel.markReadViaReporter();
+
+        expect(markReadSpy).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('reports delivery only for the channels the user is a member of', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const memberChannel = ensureMemberOrNot('member', true);
+      const nonMemberChannel = ensureMemberOrNot('nonMember', false);
+
+      client.syncDeliveredCandidates([memberChannel, nonMemberChannel]);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(1);
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: memberChannel.cid, id: 'member-m1' }],
+      });
+    });
+
+    it('reports no delivery for a user who rejected the invite', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const rejectedChannel = ensureMemberOrNot('rejected', true);
+      rejectedChannel.state.membership = {
+        ...rejectedChannel.state.membership,
+        invite_rejected_at: convertDateToTimestamp(new Date(500)),
+        invited: true,
+      };
+
+      client.syncDeliveredCandidates([rejectedChannel]);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('drops a buffered delivery candidate once the user is no longer a member', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const leftChannel = ensureMemberOrNot('left', true);
+      client.syncDeliveredCandidates([leftChannel]);
+
+      leftChannel.state.membership = {} as ChannelMemberResponse;
+      client.syncDeliveredCandidates([leftChannel]);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('still reports delivery for a channel not initialized yet', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const pendingChannel = ensureMemberOrNot('pending', false);
+      pendingChannel.initialized = false;
+
+      client.syncDeliveredCandidates([pendingChannel]);
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: pendingChannel.cid, id: 'pending-m1' }],
+      });
+    });
+
+    it('counts a membership that carries only user_id as a member', async () => {
+      channel.state.membership = { user_id: ownUser.id } as ChannelMemberResponse;
+      const markReadSpy = spyOnMarkRead();
+
+      await channel.markReadViaReporter();
+
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('sends no mark-delivered request for an anonymous user', async () => {
+      await client.tokenManager.setTokenOrProvider('', { anon: true, id: 'me' });
+      channel.state.membership = {} as ChannelMemberResponse;
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      vi.spyOn(channel, 'markRead').mockResolvedValue({} as any);
+      setLatest(channel, [mkMsg('m0', 1000)]);
+
+      for (const [index, at] of [2000, 3000].entries()) {
+        client.dispatchEvent({
+          cid: channel.cid,
+          message: { ...mkMsg(`m${index + 1}`, at), user: otherUser },
+          type: 'message.new',
+          user: otherUser,
+        } as any);
+        await channel.markReadViaReporter();
+        await vi.advanceTimersByTimeAsync(1100);
+      }
+
+      expect(markDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('still marks read locally when the channel counts unread locally', async () => {
+      client.channelServerConfigs[`${channelType}:nonMemberLocal`] = {
+        created_at: '',
+        delivery_events: true,
+        read_events: false,
+        reminders: false,
+        updated_at: '',
+      };
+      const localChannel = client.channelManager.ensure({
+        type: channelType,
+        id: 'nonMemberLocal',
+      });
+      localChannel.initialized = true;
+      localChannel.configState.partialNext({
+        readEvents: { ...localChannel.config.readEvents, localUnreadCountEnabled: true },
+      });
+      const markReadSpy = vi.spyOn(localChannel, 'markRead');
+      client.dispatchEvent({
+        cid: localChannel.cid,
+        message: { ...mkMsg('m1', 1000), user: otherUser },
+        type: 'message.new',
+        user: otherUser,
+      } as any);
+      expect(localChannel.countUnread()).toBe(1);
+
+      await expect(localChannel.markReadViaReporter()).resolves.toBeNull();
+
+      expect(markReadSpy).not.toHaveBeenCalled();
+      expect(localChannel.countUnread()).toBe(0);
+    });
+  });
+
+  // What the reporter queued belongs to the user connected at the time. A user switch must not send
+  // it under the next user's auth.
+  describe('after disconnectUser', () => {
+    const ensureChannel = (id: string) => {
+      client.channelServerConfigs[`${channelType}:${id}`] = {
+        created_at: '',
+        delivery_events: true,
+        read_events: true,
+        reminders: false,
+        updated_at: '',
+      };
+      const ensured = client.channelManager.ensure({ type: channelType, id });
+      initializeAsMember(ensured);
+      return ensured;
+    };
+
+    const seedCandidate = (target: Channel, messageId: string, at: number) => {
+      (target.state as any).read['me'] = {
+        last_read: convertDateToTimestamp(new Date(0)),
+      };
+      setLatest(target, [mkMsg(messageId, at)]);
+      client.syncDeliveredCandidates([target]);
+    };
+
+    it('drops a scheduled delivery report', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+
+      await client.disconnectUser();
+      await vi.advanceTimersByTimeAsync(1100);
+
+      expect(markDeliveredSpy).not.toHaveBeenCalled();
+    });
+
+    it('neither retries a report in flight at disconnect nor sends what queued behind it', async () => {
+      let rejectInFlight!: (error: unknown) => void;
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(
+          () => new Promise((_resolve, reject) => (rejectInFlight = reject)),
+        )
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(1);
+      // Arrives while the request is in flight, so it waits in the next buffer.
+      seedCandidate(ensureChannel('queued'), 'q1', 2000);
+
+      await client.disconnectUser();
+      rejectInFlight({ status: 500 });
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('lets the next user report delivery while the previous request is still in flight', async () => {
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(() => new Promise(() => undefined))
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      const next = ensureChannel('next');
+      seedCandidate(next, 'n1', 2000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(2);
+      expect(markDeliveredSpy).toHaveBeenLastCalledWith({
+        latest_delivered_messages: [{ cid: next.cid, id: 'n1' }],
+      });
+    });
+
+    it("keeps the next user's queue when the previous user's report succeeds late", async () => {
+      let resolvePrevious!: (value: unknown) => void;
+      let resolveNext!: (value: unknown) => void;
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockImplementationOnce(
+          () => new Promise((resolve) => (resolvePrevious = resolve)),
+        )
+        .mockImplementationOnce(() => new Promise((resolve) => (resolveNext = resolve)))
+        .mockResolvedValue({} as any);
+      seedCandidate(channel, 'm1', 1000);
+      await vi.advanceTimersByTimeAsync(1000);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      seedCandidate(ensureChannel('next'), 'n1', 2000);
+      await vi.advanceTimersByTimeAsync(1000);
+      // Arrives while the next user's report is in flight, so it waits in the next buffer.
+      const queued = ensureChannel('queued');
+      seedCandidate(queued, 'q1', 3000);
+
+      resolvePrevious({});
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(2);
+
+      resolveNext({});
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(markDeliveredSpy).toHaveBeenCalledTimes(3);
+      expect(markDeliveredSpy).toHaveBeenLastCalledWith({
+        latest_delivered_messages: [{ cid: queued.cid, id: 'q1' }],
+      });
+    });
+
+    it("keeps the next user's candidate when the previous user's mark-read resolves late", async () => {
+      let resolveMarkRead!: (value: unknown) => void;
+      const previous = ensureChannel('shared');
+      vi.spyOn(previous, 'markRead').mockImplementation(
+        () => new Promise((resolve) => (resolveMarkRead = resolve)) as any,
+      );
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const markRead = client.messageDeliveryReporter.markRead(previous);
+
+      await client.disconnectUser();
+      (client as any).connectUser();
+      const next = ensureChannel('shared');
+      seedCandidate(next, 'n1', 2000);
+      resolveMarkRead({ event: {} });
+      await markRead;
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: next.cid, id: 'n1' }],
+      });
+    });
+
+    it('drops a pending trailing mark-read', async () => {
+      const target = ensureChannel('throttled');
+      const markReadSpy = vi.spyOn(target, 'markRead').mockResolvedValue({} as any);
+      client.messageDeliveryReporter.throttledMarkRead(target);
+      client.messageDeliveryReporter.throttledMarkRead(target);
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+
+      await client.disconnectUser();
+      await vi.advanceTimersByTimeAsync(1000);
+
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
     });
   });
 });

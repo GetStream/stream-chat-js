@@ -1,5 +1,6 @@
 import type {
   Attachment,
+  HiddenRangeResponse,
   LocalMessage,
   MessageRequest,
   MessageResponse,
@@ -861,6 +862,29 @@ export const runDetached = <T>(
 export const isThreadOnlyReply = (
   message: Pick<LocalMessage | MessageResponse, 'parent_id' | 'show_in_channel'>,
 ) => !!message.parent_id && !message.show_in_channel;
+
+/**
+ * Whether the server has the message. Optimistic (`sending`), `failed` and client-side `error`
+ * messages exist only on this client, so a list never reconciles them away as hard deletes.
+ */
+export const isServerConfirmedMessage = (
+  message: Pick<LocalMessage, 'status' | 'type'>,
+) =>
+  message.status !== 'sending' && message.status !== 'failed' && message.type !== 'error';
+
+/**
+ * Whether a message created at `createdAt` is in one of a channel's hidden ranges. `to` is always
+ * hidden, `from` only when `from_inclusive` is true.
+ */
+export const isInHiddenRanges = (
+  createdAt: TimestampNS | null,
+  hiddenRanges: HiddenRangeResponse[],
+) =>
+  createdAt !== null &&
+  hiddenRanges.some(
+    ({ from, from_inclusive, to }) =>
+      (from_inclusive ? createdAt >= from : createdAt > from) && createdAt <= to,
+  );
 
 export const isBlockedMessage = (message: LocalMessage) =>
   message.type === 'error' && message.moderation?.action === 'remove';

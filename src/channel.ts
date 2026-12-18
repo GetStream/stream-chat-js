@@ -252,6 +252,12 @@ export class Channel extends ChannelApi {
   isTyping: boolean;
   /** Re-entrancy guard for {@link Channel.reload}. */
   private _reloading = false;
+  /**
+   * Set by a rewind while a query of the channel was in flight, whose response may predate it: once
+   * no query is left, a watched channel reloads and an unwatched one queries its newest page.
+   */
+  private _rewoundDuringQuery: 'reload' | 'queryNewestPage' | null = null;
+  private _lastRewindAt: TimestampNS | null = null;
   /** Refcount behind the `active` flag: several consumers can hold one instance. */
   private _activeRefCount = 0;
   /** Stops releaseUnusedChannels() from removing a channel while a query for it is still running. */
@@ -1843,6 +1849,8 @@ export class Channel extends ChannelApi {
       paginator.restoreFailedMessages(failedBefore);
     } finally {
       this._reloading = false;
+      // its request settled before this point, while the guard above still refused a reload
+      this.followUpRewindDuringQuery();
     }
   }
 
@@ -1909,6 +1917,24 @@ export class Channel extends ChannelApi {
     return true;
   }
 
+  /** Whether this channel has already applied a newer rewind than `rewind`. */
+  isOlderThanAppliedRewind(rewind: { created_at: TimestampNS }) {
+    return this._lastRewindAt != null && rewind.created_at < this._lastRewindAt;
+  }
+
+  /**
+   * Counts the messages that were unread after `lastReadAt`. Soft-deleted messages were already
+   * subtracted when they were deleted.
+   */
+  _countUnreadAmong(messages: LocalMessage[], lastReadAt: TimestampNS) {
+    return messages.filter(
+      (message) =>
+        message.type !== 'deleted' &&
+        message.created_at > lastReadAt &&
+        this._countMessageAsUnread(message),
+    ).length;
+  }
+
   /**
    * Counts the unread messages.
    *
@@ -1957,12 +1983,7 @@ export class Channel extends ChannelApi {
   _lowerUnreadCountForDeletedMessages(deletedMessages: LocalMessage[]) {
     const lastRead = this.lastRead();
     if (lastRead == null || this.state.unreadCount === 0) return;
-    const deletedUnread = deletedMessages.filter(
-      (message) =>
-        message.type !== 'deleted' &&
-        message.created_at > lastRead &&
-        this._countMessageAsUnread(message),
-    ).length;
+    const deletedUnread = this._countUnreadAmong(deletedMessages, lastRead);
     if (deletedUnread > 0) {
       this._setOwnUnreadCount(Math.max(0, this.state.unreadCount - deletedUnread));
     }
@@ -2220,7 +2241,43 @@ export class Channel extends ChannelApi {
       return await run();
     } finally {
       this._channelQueriesInFlight -= 1;
+      this.followUpRewindDuringQuery();
     }
+  }
+
+  /** Runs what a rewind during a query asked for, once no query or reload of the channel is left. */
+  private followUpRewindDuringQuery() {
+    const followUp = this._rewoundDuringQuery;
+    if (!followUp || this.isQueryingChannel || this._reloading) return;
+    this._rewoundDuringQuery = null;
+    if (this.pendingDisposal) return;
+    runDetached(
+      followUp === 'reload'
+        ? this.reloadAfterRewind()
+        : this.queryNewestPageWithoutWatch(),
+      {
+        context: 'rewoundDuringQuery',
+      },
+    );
+  }
+
+  /**
+   * Reloads, then routes the channel through the lists again, since the reload may correct its
+   * unread count.
+   */
+  private async reloadAfterRewind() {
+    await this.reload();
+    if (this.pendingDisposal || this.supersededBy) return;
+    this.getClient().channelManager.ingestChannel(this);
+  }
+
+  /** Queries the newest page and places it without starting a watch. */
+  private queryNewestPageWithoutWatch() {
+    return this.runChannelQuery(
+      { state: true, watch: false, presence: false },
+      undefined,
+      { placeMessages: true },
+    );
   }
 
   /**
@@ -3016,6 +3073,61 @@ export class Channel extends ChannelApi {
           this.pinnedMessagesPaginator.ingestItem(formattedMessage);
         }
 
+        break;
+      }
+      // `channel.rewound` reaches watchers, `notification.channel_rewound` the members that are
+      // connected but not watching. Both carry every range the channel's rewinds hid. The event's
+      // `unread_count` is the user's total.
+      case 'channel.rewound':
+      case 'notification.channel_rewound': {
+        // rewind events can arrive out of order, and an older one's ranges are part of the newer one's
+        const { rewind } = event;
+        if (
+          rewind &&
+          this._lastRewindAt != null &&
+          rewind.created_at <= this._lastRewindAt
+        )
+          break;
+        if (event.channel) channel.data = { ...channel.data, ...event.channel };
+        if (!rewind) break;
+        this._lastRewindAt = rewind.created_at;
+        const hiddenRanges = event.hidden_ranges ?? [];
+        const { removed, removedFromHead, serverMessageLeft } =
+          this.messagePaginator.rewind(hiddenRanges);
+        // the newest visible message may not be loaded, so its time comes from the channel
+        this.messagePaginator.setQueriedLatestMessageAt(
+          event.channel?.last_message_at ?? null,
+        );
+        this.messagePaginator.forgetInUnreadSnapshot(removed);
+        this.pinnedMessagesPaginator.rewind(hiddenRanges);
+        if (removed.length) this._lowerUnreadCountForDeletedMessages(removed);
+        // only sent to non-watchers
+        if (
+          event.type === 'notification.channel_rewound' &&
+          event.unread_messages != null
+        ) {
+          this._setOwnUnreadCount(event.unread_messages);
+        }
+
+        if (this.isQueryingChannel) {
+          // a response in flight may predate the rewind and place hidden messages again
+          this._rewoundDuringQuery =
+            event.type === 'channel.rewound'
+              ? 'reload'
+              : (this._rewoundDuringQuery ?? 'queryNewestPage');
+          break;
+        }
+        // backfill only when no server message is left loaded; a reload would watch, so
+        // non-watchers query instead
+        const emptiedHead = removedFromHead && !serverMessageLeft;
+        const serverHasMessages = event.channel?.last_message_at != null;
+        if (!emptiedHead || !serverHasMessages) break;
+        runDetached(
+          event.type === 'channel.rewound'
+            ? this.reloadAfterRewind()
+            : this.queryNewestPageWithoutWatch(),
+          { context: 'channelRewound' },
+        );
         break;
       }
       case 'member.added':

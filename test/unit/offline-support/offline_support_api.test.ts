@@ -2222,6 +2222,212 @@ describe('OfflineSupportApi', () => {
         });
       });
 
+      describe('handleChannelRewoundEvent', () => {
+        const lastMessageAt = convertDateToTimestamp('2025-05-20T10:00:00Z');
+        const rewoundAt = convertDateToTimestamp('2025-05-20T11:00:00Z');
+        const hiddenRanges = [
+          {
+            from: convertDateToTimestamp('2025-05-19T10:00:00Z'),
+            to: convertDateToTimestamp('2025-05-19T10:30:00Z'),
+            from_inclusive: true,
+          },
+          { from: lastMessageAt, to: rewoundAt, from_inclusive: false },
+        ];
+        const rewoundEvent = (cid = 'messaging:rewound') =>
+          ({
+            ...baseEvent,
+            type: 'channel.rewound',
+            cid,
+            channel: { cid, last_message_at: lastMessageAt } as ChannelResponse,
+            rewind: {
+              id: 'rewind-id',
+              message_id: 'target',
+              inclusive: false,
+              hidden_count_at_rewind: 2,
+              created_at: rewoundAt,
+            },
+            hidden_ranges: hiddenRanges,
+          }) as Event as EventPayload<'channel.rewound'>;
+        const lastReadDate = new Date('2025-05-19T09:00:00Z');
+
+        beforeEach(() => {
+          offlineDb.deleteMessagesForChannelInRanges.mockResolvedValue([
+            'DELETE * FROM messages IN RANGE',
+          ]);
+          offlineDb.upsertChannelData.mockResolvedValue(['UPSERT channel']);
+          offlineDb.upsertReads.mockResolvedValue(['UPDATE * IN reads']);
+          readResponse = generateReadResponse({
+            user: { ...client.user, blocked_user_ids: [] },
+            last_read: lastReadDate,
+            last_read_message_id: 'msg789',
+            unread_messages: 3,
+          });
+          channelResponse = generateChannel({
+            channel: { id: 'rewound', type: 'messaging' },
+            read: [readResponse],
+          } as ChannelStateResponseFields);
+          client.hydrateChannels([channelResponse]);
+        });
+
+        afterEach(() => {
+          vi.clearAllMocks();
+        });
+
+        it('deletes the hidden ranges, stores the channel data and the own read, in one batch', async () => {
+          const event = rewoundEvent();
+
+          const result = await offlineDb.handleChannelRewoundEvent({ event });
+
+          expect(offlineDb.deleteMessagesForChannelInRanges).toHaveBeenCalledWith({
+            cid: 'messaging:rewound',
+            hiddenRanges,
+            keepMessageIds: [],
+            execute: false,
+          });
+          expect(offlineDb.upsertChannelData).toHaveBeenCalledWith({
+            channel: event.channel,
+            execute: false,
+          });
+          expect(offlineDb.upsertReads).toHaveBeenCalledWith({
+            cid: 'messaging:rewound',
+            execute: false,
+            reads: [
+              {
+                last_read: lastReadDate,
+                last_read_message_id: 'msg789',
+                unread_messages: 3,
+                user: { ...client.user, blocked_user_ids: [] },
+              },
+            ],
+          });
+          const queries = [
+            'DELETE * FROM messages IN RANGE',
+            'UPSERT channel',
+            'UPDATE * IN reads',
+          ];
+          expect(offlineDb.executeSqlBatch).toHaveBeenCalledWith(queries);
+          expect(result).toEqual(queries);
+        });
+
+        it("keeps the channel's unsent messages, which the rewind keeps in memory", async () => {
+          const cid = 'messaging:rewound';
+          const message = (id: string, overrides: Partial<LocalMessage>) =>
+            ({
+              id,
+              cid,
+              created_at: rewoundAt,
+              status: 'received',
+              type: 'regular',
+              ...overrides,
+            }) as LocalMessage;
+          [
+            message('failed', { status: 'failed' }),
+            message('sending', { status: 'sending' }),
+            message('error', { type: 'error' }),
+            message('confirmed', {}),
+            message('failed-elsewhere', { cid: 'messaging:other', status: 'failed' }),
+          ].forEach((item) => client.messageStore.upsert(item));
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent(cid) });
+
+          expect(
+            offlineDb.deleteMessagesForChannelInRanges.mock.calls[0][0].keepMessageIds,
+          ).toEqual(['failed', 'sending', 'error']);
+        });
+
+        it('keeps the failed messages stored for a channel that is not loaded', async () => {
+          const cid = 'messaging:not-loaded';
+          offlineDb.state.partialNext({ initialized: true, userId: 'user-1' });
+          offlineDb.getChannels.mockResolvedValue([
+            {
+              messages: [
+                { id: 'failed', status: 'failed', created_at: rewoundAt },
+                { id: 'confirmed', status: 'received', created_at: rewoundAt },
+              ],
+            },
+          ]);
+          client.messageStore.upsert({
+            id: 'sending',
+            cid,
+            created_at: rewoundAt,
+            status: 'sending',
+            type: 'regular',
+          } as LocalMessage);
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent(cid) });
+
+          expect(
+            offlineDb.deleteMessagesForChannelInRanges.mock.calls[0][0].keepMessageIds,
+          ).toEqual(['sending', 'failed']);
+        });
+
+        it('skips a rewind older than the one the loaded channel applied', async () => {
+          const channel = client.channelManager.get('messaging:rewound');
+          const newer = {
+            ...rewoundEvent(),
+            rewind: {
+              ...rewoundEvent().rewind,
+              created_at: convertDateToTimestamp('2025-05-20T12:00:00Z'),
+            },
+          };
+          channel?._handleChannelEvent(newer as Event);
+
+          expect(
+            await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent() }),
+          ).toEqual([]);
+          expect(offlineDb.upsertChannelData).not.toHaveBeenCalled();
+
+          await offlineDb.handleChannelRewoundEvent({
+            event: newer as EventPayload<'channel.rewound'>,
+          });
+          expect(offlineDb.upsertChannelData).toHaveBeenCalledTimes(1);
+        });
+
+        it("keeps the own read's soft unread flag", async () => {
+          client.channelManager.get('messaging:rewound')?._handleChannelEvent({
+            cid: 'messaging:rewound',
+            created_at: convertDateToTimestamp('2025-05-20T10:30:00Z'),
+            soft_unread: true,
+            type: 'notification.mark_unread',
+            unread_messages: 0,
+            user: client.user,
+          } as Event);
+
+          await offlineDb.handleChannelRewoundEvent({ event: rewoundEvent() });
+
+          expect(offlineDb.upsertReads.mock.calls[0][0].reads[0].soft_unread).toBe(true);
+        });
+
+        it('stores no read for a channel that is not loaded', async () => {
+          const result = await offlineDb.handleChannelRewoundEvent({
+            event: rewoundEvent('messaging:not-loaded'),
+          });
+
+          expect(offlineDb.deleteMessagesForChannelInRanges).toHaveBeenCalled();
+          expect(offlineDb.upsertReads).not.toHaveBeenCalled();
+          expect(result).toEqual(['DELETE * FROM messages IN RANGE', 'UPSERT channel']);
+        });
+
+        it('only prepares the queries with execute=false', async () => {
+          await offlineDb.handleChannelRewoundEvent({
+            event: rewoundEvent(),
+            execute: false,
+          });
+
+          expect(offlineDb.executeSqlBatch).not.toHaveBeenCalled();
+        });
+
+        it('does nothing for an event without a rewind', async () => {
+          const event = {
+            ...rewoundEvent(),
+            rewind: undefined,
+          } as unknown as EventPayload<'channel.rewound'>;
+
+          expect(await offlineDb.handleChannelRewoundEvent({ event })).toEqual([]);
+          expect(offlineDb.deleteMessagesForChannelInRanges).not.toHaveBeenCalled();
+        });
+      });
+
       describe('handleDraftEvent', () => {
         const draft = {
           message: { id: 'message-123', text: 'Draft message', parent_id: 'parent-123' },
@@ -2409,6 +2615,9 @@ describe('OfflineSupportApi', () => {
           offlineDb.handleChannelTruncatedEvent = vi
             .fn()
             .mockResolvedValue(['truncate-channel']);
+          offlineDb.handleChannelRewoundEvent = vi
+            .fn()
+            .mockResolvedValue(['rewind-channel']);
           offlineDb.upsertChannelData.mockResolvedValue(['upsert-channel']);
           offlineDb.deleteChannel.mockResolvedValue(['delete-channel']);
           offlineDb.handleDraftEvent = vi.fn().mockResolvedValue(['draft']);
@@ -2443,6 +2652,8 @@ describe('OfflineSupportApi', () => {
           ['notification.channel_deleted', 'deleteChannel', 'delete-channel'],
           ['notification.removed_from_channel', 'deleteChannel', 'delete-channel'],
           ['channel.truncated', 'handleChannelTruncatedEvent', 'truncate-channel'],
+          ['channel.rewound', 'handleChannelRewoundEvent', 'rewind-channel'],
+          ['notification.channel_rewound', 'handleChannelRewoundEvent', 'rewind-channel'],
         ])(
           'handles event type %s by calling %s',
           async (type, method, expectedResult) => {

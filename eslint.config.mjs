@@ -13,7 +13,13 @@ export default tseslint.config(
   {
     name: 'default',
     extends: [js.configs.recommended, ...tseslint.configs.recommended],
-    files: ['src/**/*.{js,ts}', 'scripts/**/*.mts', 'test/docs-snippets/**/*.{ts,mts}'],
+    files: [
+      'src/**/*.{js,ts}',
+      'scripts/**/*.mts',
+      'vite.config.mts',
+      'vitest.config.mts',
+      'test/docs-snippets/**/*.{ts,mts}',
+    ],
     languageOptions: {
       ecmaVersion: 2020,
       globals: globals.browser,
