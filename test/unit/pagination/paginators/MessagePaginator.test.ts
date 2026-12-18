@@ -9,6 +9,7 @@ import { MessagePaginator } from '../../../../src/pagination/paginators/MessageP
 import { EntityStore } from '../../../../src/entityStore/EntityStore';
 import { StoreBackedItemIndex } from '../../../../src/entityStore/StoreBackedItemIndex';
 import type { Channel } from '../../../../src/channel';
+import type { Thread } from '../../../../src/thread';
 import type {
   LocalMessage,
   MessagePaginationOptions,
@@ -6901,6 +6902,70 @@ describe('MessagePaginator', () => {
       respondWith('query', [m('m49', 49)]);
       await paginator.toTail();
       expect(channel.query).toHaveBeenCalledTimes(1);
+    });
+
+    it('reports a failed jump with the channel it was made in', async () => {
+      notifications.addError.mockClear();
+      const paginator = new MessagePaginator({ channel, itemIndex });
+      loadNewestPage(paginator);
+      respondWith('query', [m('m10', 10)]);
+
+      expect(await paginator.jumpToMessage('missing')).toBe(false);
+      expect(notifications.addError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          origin: {
+            context: { channel, messageId: 'missing' },
+            emitter: 'MessagePaginator.jumpToMessage',
+          },
+        }),
+      );
+    });
+
+    it('reports a failed jump in a thread with its parent message and thread', async () => {
+      notifications.addError.mockClear();
+      const thread = { id: 'parent-1' } as unknown as Thread;
+      const paginator = new MessagePaginator({
+        channel,
+        itemIndex,
+        parentMessageId: 'parent-1',
+        thread,
+      });
+      respondWith('getReplies', [m('m10', 10)]);
+
+      expect(await paginator.jumpToMessage('missing')).toBe(false);
+      expect(notifications.addError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          origin: {
+            context: {
+              channel,
+              messageId: 'missing',
+              parentMessageId: 'parent-1',
+              thread,
+            },
+            emitter: 'MessagePaginator.jumpToMessage',
+          },
+        }),
+      );
+    });
+
+    it('reports a failed jump to the latest message in a thread with its parent message', async () => {
+      notifications.addError.mockClear();
+      const paginator = new MessagePaginator({
+        channel,
+        itemIndex,
+        parentMessageId: 'parent-1',
+      });
+      respondWith('getReplies', []);
+
+      expect(await paginator.jumpToTheLatestMessage()).toBe(false);
+      expect(notifications.addError).toHaveBeenCalledWith(
+        expect.objectContaining({
+          origin: {
+            context: { channel, parentMessageId: 'parent-1' },
+            emitter: 'MessagePaginator.jumpToTheLatestMessage',
+          },
+        }),
+      );
     });
 
     it('ends loading after the first-unread jump queries around the last read time', async () => {
