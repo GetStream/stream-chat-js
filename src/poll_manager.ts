@@ -4,17 +4,33 @@ import type {
   LocalMessage,
   MessageResponse,
   PollResponseData,
+  PollVoteResponseData,
+  SortParamRequest,
   StreamRequestOptions,
 } from './types';
 import type { QueryPollsRequest } from './gen/models';
 import { Poll } from './poll';
+import type { PollOptionVotesQueryParams } from './poll';
+import { PollVotesPaginator } from './pagination/paginators/PollVotesPaginator';
+import type { PollVotesPaginatorOptions } from './pagination/paginators/PollVotesPaginator';
 import { formatMessage } from './utils';
 import { WithSubscriptions } from './utils/WithSubscriptions';
+
+type VotesPaginatorParams = Partial<
+  Pick<PollVotesPaginatorOptions, 'filter' | 'paginatorOptions' | 'sort'>
+> & { pollId: string };
+
+const LATEST_ACTIVITY_FIRST: SortParamRequest[] = [
+  { direction: -1, field: 'updated_at' },
+];
+
+const NEWEST_FIRST: SortParamRequest[] = [{ direction: -1, field: 'created_at' }];
 
 export class PollManager extends WithSubscriptions {
   private client: StreamChat;
   // Only polls attached to a sent message, so their state stays reactive without being rendered.
   private pollCache = new Map<string, Poll>();
+  private votesPaginators = new Set<PollVotesPaginator>();
 
   constructor({ client }: { client: StreamChat }) {
     super();
@@ -40,6 +56,31 @@ export class PollManager extends WithSubscriptions {
     this.addUnsubscribeFunction(this.subscribeVoteRemoved());
     this.addUnsubscribeFunction(this.subscribeUserUpdated());
   };
+
+  /**
+   * A list of a poll's comments (its votes with `answer_text`), kept up to date from the poll's
+   * vote events until `unregister()` is called. Ordered by `sort`, the most recently written or
+   * edited first by default.
+   */
+  public createAnswersPaginator = ({ filter, sort, ...params }: VotesPaginatorParams) =>
+    this.registerVotesPaginator({
+      ...params,
+      filter: { ...filter, is_answer: true },
+      sort: sort?.length ? sort : LATEST_ACTIVITY_FIRST,
+    });
+
+  /**
+   * A list of the votes for the option named by `filter.option_id`, kept up to date from the
+   * poll's vote events until `unregister()` is called. Ordered by `sort`, newest first by default.
+   */
+  public createOptionVotesPaginator = ({
+    sort,
+    ...params
+  }: VotesPaginatorParams & Pick<PollOptionVotesQueryParams, 'filter'>) =>
+    this.registerVotesPaginator({
+      ...params,
+      sort: sort?.length ? sort : NEWEST_FIRST,
+    });
 
   public createPoll = async (poll: CreatePollRequest) => {
     const { poll: createdPoll } = await this.client.createPoll(poll);
@@ -109,6 +150,25 @@ export class PollManager extends WithSubscriptions {
     }
   };
 
+  private registerVotesPaginator = (
+    params: Omit<PollVotesPaginatorOptions, 'client'>,
+  ) => {
+    const paginator = new PollVotesPaginator({ ...params, client: this.client });
+    this.votesPaginators.add(paginator);
+    const unregister = () => {
+      this.votesPaginators.delete(paginator);
+    };
+    return { paginator, unregister };
+  };
+
+  private ingestVoteIntoLists = (vote: PollVoteResponseData) => {
+    this.votesPaginators.forEach((paginator) => paginator.ingestItem(vote));
+  };
+
+  private removeVoteFromLists = (vote: PollVoteResponseData) => {
+    this.votesPaginators.forEach((paginator) => paginator.removeItem({ id: vote.id }));
+  };
+
   private setOrOverwriteInCache = (
     pollResponse: PollResponseData,
     overwriteState?: boolean,
@@ -141,6 +201,7 @@ export class PollManager extends WithSubscriptions {
       if (event.poll?.id) {
         this.fromState(event.poll.id)?.handleVoteCasted(event);
       }
+      if (event.poll_vote) this.ingestVoteIntoLists(event.poll_vote);
     }).unsubscribe;
 
   private subscribeVoteChanged = () =>
@@ -148,6 +209,7 @@ export class PollManager extends WithSubscriptions {
       if (event.poll?.id) {
         this.fromState(event.poll.id)?.handleVoteChanged(event);
       }
+      if (event.poll_vote) this.ingestVoteIntoLists(event.poll_vote);
     }).unsubscribe;
 
   private subscribeVoteRemoved = () =>
@@ -155,6 +217,7 @@ export class PollManager extends WithSubscriptions {
       if (event.poll?.id) {
         this.fromState(event.poll.id)?.handleVoteRemoved(event);
       }
+      if (event.poll_vote) this.removeVoteFromLists(event.poll_vote);
     }).unsubscribe;
 
   // Votes carry a copy of their voter, so a changed name or image reaches the polls only from here.
