@@ -79,8 +79,8 @@
     "yaml": "^2.8.4"
   },
   "scripts": {
-    "build": "rm -rf dist && concurrently 'tsc' './scripts/bundle.mts' && yarn run types:dist",
-    "start": "concurrently 'tsc --watch' './scripts/bundle.mts --watch'",
+    "build": "rm -rf dist && concurrently 'tsc' 'vite build' && yarn run types:dist",
+    "start": "concurrently 'tsc --watch' 'vite build --watch --sourcemap inline'",
     "types": "tsc --noEmit && yarn run types:scripts && yarn run types:tests",
     "lint": "yarn run prettier && yarn run eslint",
     "lint-fix": "yarn run eslint-fix; yarn run prettier-fix",

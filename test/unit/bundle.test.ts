@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 
+import { createBuilder } from 'vite';
 import { expect, it } from 'vitest';
 
-import { buildBundles } from '../../scripts/bundle.mts';
 import pkg from '../../package.json';
 import * as source from '../../src';
 
@@ -14,7 +14,12 @@ it('ships the same SDK exports and identifies each build through the package ent
   const load = createRequire(import.meta.url);
   const version = '10.1.2-beta.3';
   try {
-    await buildBundles({ version, outDir });
+    const builder = await createBuilder({
+      build: { outDir },
+      define: { 'process.env.PKG_VERSION': JSON.stringify(version) },
+      logLevel: 'silent',
+    });
+    await builder.buildApp();
     const entry = pkg.exports['.'];
     expect(entry['react-native']).toEqual(entry.browser);
     expect(entry.default).toBe(entry.browser.import);
