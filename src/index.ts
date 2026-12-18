@@ -47,6 +47,18 @@ export type {
 } from './configuration/shape';
 export * from './connection';
 export { type CooldownTimerState } from './CooldownTimer';
+export {
+  APIErrorCodes,
+  isAPIError,
+  isDoesNotExistError,
+  isErrorRetryable,
+  isConnectionIDError,
+  isEphemeral,
+  isWSFailure,
+  isErrorResponse,
+  parseError,
+  isAlreadyExistsError,
+} from './errors';
 export * from './logger';
 export * from './messageComposer';
 export * from './messageDelivery';
