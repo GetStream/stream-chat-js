@@ -12,7 +12,6 @@ import { ReminderManager } from '../../src/reminders';
 import { StateStore } from '@stream-io/state-store';
 import { StreamChat } from '../../src/client';
 import { ThreadManager } from '../../src/thread_manager';
-import { TokenManager } from '../../src/token_manager';
 import { UploadManager } from '../../src/uploadManager';
 import { axiosParamsSerializer } from '../../src/utils';
 
@@ -83,7 +82,7 @@ describe('StreamChat construction', () => {
       // is what lets a consumer subscribe to `wsConnection.state` before `connectUser` resolves. The
       // transport underneath is what does not exist yet.
       expect(client.wsConnection).to.not.be.null;
-      expect(client.wsConnection.connection).to.be.null;
+      expect(client.wsConnection.socket).to.be.undefined;
       expect(client.wsConnection.isHealthy).to.equal(false);
       expect(client.wsPromise).to.be.null;
       expect(client.setUserPromise).to.be.null;
@@ -336,7 +335,6 @@ describe('StreamChat construction', () => {
       expect(client.notifications).to.be.instanceOf(NotificationManager);
       expect(client.uploadManager).to.be.instanceOf(UploadManager);
       expect(client.moderation).to.be.instanceOf(Moderation);
-      expect(client.tokenManager).to.be.instanceOf(TokenManager);
       expect(client.threads).to.be.instanceOf(ThreadManager);
       expect(client.polls).to.be.instanceOf(PollManager);
       expect(client.reminders).to.be.instanceOf(ReminderManager);
@@ -383,11 +381,9 @@ describe('StreamChat construction', () => {
       expect(client.notifications).to.equal(notificationManager);
     });
 
-    it('constructs the TokenManager with no token', () => {
+    it('has no token manager before a user connects', () => {
       const client = new StreamChat(API_KEY);
-      expect(client.tokenManager.token).to.be.undefined;
-      expect(client.tokenManager.tokenProvider).to.be.undefined;
-      expect(client.tokenManager.isStatic()).to.be.true;
+      expect(client.tokenManager).to.be.undefined;
     });
 
     it('caps the message composer cache at 64 entries', () => {
@@ -409,7 +405,6 @@ describe('StreamChat construction', () => {
       expect(a.threads).to.not.equal(b.threads);
       expect(a.polls).to.not.equal(b.polls);
       expect(a.reminders).to.not.equal(b.reminders);
-      expect(a.tokenManager).to.not.equal(b.tokenManager);
       expect(a.moderation).to.not.equal(b.moderation);
       expect(a.uploadManager).to.not.equal(b.uploadManager);
       expect(a.messageDeliveryReporter).to.not.equal(b.messageDeliveryReporter);

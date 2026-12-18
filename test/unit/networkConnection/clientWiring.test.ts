@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { markSocketDown, markSocketUp } from '../test-utils/socket';
+import { NetworkMonitor } from '@stream-io/ws';
 import { StreamChat } from '../../../src';
-import { StableWSConnection } from '../../../src/connection';
+import { WSConnection } from '../../../src/connection';
 import type { NetworkStatusReporter } from '../../../src/connection';
 
 /** A reporter whose callback the test drives, standing in for any platform listener. */
@@ -44,11 +46,54 @@ describe('client wiring — network + ws status', () => {
       expect(client.networkConnection.isOnline).toBe(true);
     });
 
-    it('installs no reporter in a non-browser host, leaving status unknown', () => {
+    it('is the monitor the WebSocket reads, not a copy of it', () => {
+      expect(client.networkConnection).toBeInstanceOf(NetworkMonitor);
+    });
+
+    it('leaves the status unknown in a non-browser host', () => {
       // Node has no `window` and `navigator.onLine` is not a boolean — the same shape React Native
       // presents. `undefined` is the honest answer, and must not be a fabricated `true`.
-      expect(client.networkConnection.config.statusReporter).toBeUndefined();
       expect(client.networkConnection.isOnline).toBeUndefined();
+    });
+
+    it('stamps when the device was last seen online and offline', () => {
+      expect(client.networkConnection.state.getLatestValue()).toEqual({
+        isOnline: undefined,
+        lastOfflineAt: null,
+        lastOnlineAt: null,
+      });
+
+      client.networkConnection.setStatus(false);
+      const { lastOfflineAt, lastOnlineAt } =
+        client.networkConnection.state.getLatestValue();
+
+      expect(lastOfflineAt).toBeInstanceOf(Date);
+      expect(lastOnlineAt).toBeNull();
+    });
+
+    it('keeps a reporter set by hand across a derivation of the config', () => {
+      const source = fakeReporter();
+      client.networkConnection.setStatusReporter(source.reporter);
+      source.emit(false);
+
+      client.config.set({ client: { wsConnection: { connectTimeoutMs: 5_000 } } });
+
+      expect(source.unsubscribe).not.toHaveBeenCalled();
+      expect(client.networkConnection.isOnline).toBe(false);
+    });
+
+    it('lets a reporter named by the config later replace one set by hand', () => {
+      const first = fakeReporter();
+      client.networkConnection.setStatusReporter(first.reporter);
+      const second = fakeReporter();
+
+      client.config.set({
+        client: { networkConnection: { statusReporter: second.reporter } },
+      });
+
+      expect(first.unsubscribe).toHaveBeenCalledTimes(1);
+      second.emit(true);
+      expect(client.networkConnection.isOnline).toBe(true);
     });
 
     it('installs a reporter supplied through the constructor config, and no default alongside it', () => {
@@ -56,8 +101,6 @@ describe('client wiring — network + ws status', () => {
       const configured = new StreamChat('api-key-2', {
         client: { networkConnection: { statusReporter: source.reporter } },
       });
-
-      expect(configured.networkConnection.config.statusReporter).toBe(source.reporter);
 
       source.emit(false);
       expect(configured.networkConnection.isOnline).toBe(false);
@@ -97,64 +140,6 @@ describe('client wiring — network + ws status', () => {
     });
   });
 
-  describe('with no reporter supplied', () => {
-    // The case an integration lands in by forgetting a line of setup, which used to leave the device
-    // status unknown forever and every consumer branching on it dead. A stand-in mirrors the socket
-    // instead. These assert that the stand-in is coarse without being wrong, and that it cannot feed
-    // back into the socket it is derived from.
-    let client: StreamChat;
-
-    beforeEach(() => {
-      client = new StreamChat('api-key');
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-    });
-
-    it('reports nothing before the socket has ever been up', () => {
-      expect(client.networkConnection.isOnline).toBeUndefined();
-      expect(client.networkConnection.state.getLatestValue().lastOnlineAt).toBeNull();
-      expect(client.networkConnection.state.getLatestValue().lastOfflineAt).toBeNull();
-    });
-
-    it('follows the socket once it has been up', () => {
-      client.wsConnection._setStatus({ isHealthy: true, connectionId: 'conn' });
-      expect(client.networkConnection.isOnline).toBe(true);
-
-      client.wsConnection._setStatus({ isHealthy: false });
-      expect(client.networkConnection.isOnline).toBe(false);
-    });
-
-    it('does not tear the socket down by feeding its own status back to it', () => {
-      // The socket reads the network store and the stand-in reads the socket's, so the two are wired
-      // in a circle. It terminates because the derived value can never lead: applying a status the
-      // socket already holds changes nothing.
-      const socket = client.wsConnection.connection as StableWSConnection;
-      const reconnect = vi.spyOn(socket, '_reconnect').mockResolvedValue(undefined);
-      socket._setHealth(true);
-
-      socket._setHealth(false);
-
-      expect(client.networkConnection.isOnline).toBe(false);
-      expect(client.wsConnection.isHealthy).toBe(false);
-      expect(reconnect).not.toHaveBeenCalled();
-    });
-
-    it('is replaced by a real reporter, which then wins', () => {
-      client.wsConnection._setStatus({ isHealthy: true, connectionId: 'conn' });
-      expect(client.networkConnection.isOnline).toBe(true);
-
-      const source = fakeReporter();
-      client.networkConnection.setStatusReporter(source.reporter);
-      source.emit(false);
-
-      // The device says no network while the socket is still up, which is exactly the disagreement
-      // the stand-in cannot express.
-      expect(client.networkConnection.isOnline).toBe(false);
-      expect(client.wsConnection.isHealthy).toBe(true);
-    });
-  });
-
   describe('client.wsConnection', () => {
     it('starts unhealthy', () => {
       const client = new StreamChat('api-key');
@@ -168,7 +153,7 @@ describe('client wiring — network + ws status', () => {
 
     it('survives the socket being replaced, so subscribers are not stranded', () => {
       // The regression test for putting this store on the client rather than on `wsConnection`:
-      // `connect()` builds a brand-new StableWSConnection every call, so a store hanging off the
+      // `connect()` builds a brand-new socket every call, so a store hanging off the
       // instance would be swapped out from under anyone who subscribed before the first reconnect.
       const client = new StreamChat('api-key');
       const store = client.wsConnection.state;
@@ -176,13 +161,6 @@ describe('client wiring — network + ws status', () => {
       const onChange = vi.fn();
       store.subscribe(onChange);
       onChange.mockClear();
-
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
-      client.wsConnection.connection = new StableWSConnection({
-        wsConnection: client.wsConnection,
-      });
 
       expect(client.wsConnection.state).toBe(store);
 

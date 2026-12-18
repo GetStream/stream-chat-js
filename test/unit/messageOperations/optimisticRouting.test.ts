@@ -5,7 +5,7 @@ import { generateUUIDv4 as uuidv4 } from '../../../src/utils';
 import { generateChannel } from '../test-utils/generateChannel';
 import { generateMsg } from '../test-utils/generateMessage';
 import { MockOfflineDB } from '../offline-support/MockOfflineDB';
-import type { PendingTask, StableWSConnection } from '../../../src';
+import type { PendingTask, WSConnection } from '../../../src';
 
 /**
  * Where an optimistic edit/delete LANDS, as opposed to what it does once it gets there
@@ -403,7 +403,7 @@ describe('optimistic edit/delete routing', () => {
 
       // Offline: `queueTask` short-circuits before any HTTP, and the direct attempt that
       // `client.updateMessage` falls through to fails too.
-      client.wsConnection = { isHealthy: false } as StableWSConnection;
+      client.wsConnection = { isHealthy: false } as WSConnection;
       vi.spyOn(client, 'updateMessage').mockRejectedValue(
         Object.assign(new Error('network down'), { code: 9 }),
       );

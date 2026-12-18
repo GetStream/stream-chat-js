@@ -272,7 +272,7 @@ These type-check (or run untyped in JavaScript) and misbehave. Check every row w
 | Symptom                                                                                                    | Cause                                                                                                             | Detect                                                                                                          | Fix                                                                                                        | § / Ref                                                                                                |
 | ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
 | Options ignored, warnings "unknown key" (one per character for a secret)                                   | v9 constructor call in JS: `new StreamChat(key, secret, opts)` or flat options                                    | `new StreamChat\(\|getInstance\(`                                                                               | move options under `config.client`; drop the secret                                                        | [§2](#s2-client-construction-and-configuration) · streamchat-constructor                               |
-| Node 18 / 20 `connectUser` rejects "WebSocket is not defined"                                              | no bundled `ws`                                                                                                   | review Node entry points                                                                                        | Node 22+, or `wsConnection.webSocketImpl`                                                                  | [§1.2](#s1-2-websocket-on-node) · websocket-on-node                                                    |
+| Node 18 / 20 `connectUser` rejects "WebSocket is not defined"                                              | no bundled `ws`                                                                                                   | review Node entry points                                                                                        | Node 22+ (the socket opens the global `WebSocket`)                                                         | [§1.2](#s1-2-websocket-on-node) · websocket-on-node                                                    |
 | Console output the app never had                                                                           | default logger logs `info` to the console                                                                         | `chatLoggerSystem` absent                                                                                       | `chatLoggerSystem.configureLoggers({ default: { level: 'warn' } })` or a no-op sink                        | [§3](#s3-logging) · logging                                                                            |
 | Custom fields read as `undefined`; channel names blank                                                     | custom data nested under `custom` (JS)                                                                            | `data\??\.(name\|image)\b`, `message\.[a-z_]+` reads of custom keys                                             | read / write `.custom.<key>`                                                                               | [§4](#s4-custom-data) · custom-data                                                                    |
 | Dates "Invalid Date" or 1970 / year 50000; wrong comparisons; `!created_at` true                           | timestamps are ns numbers                                                                                         | `dayjs\(\|moment\(\|new Date\(\|Date\.now\(\)` near `_at` fields                                                | `nsToDate(ts)`; compare numbers; `dateToNs` / `nowNs`                                                      | [§5](#s5-timestamps) · timestamp-ns                                                                    |
@@ -329,22 +329,7 @@ TypeScript: with `skipLibCheck: false`, the v10 declarations need `@types/node` 
 
 ### 1.2 WebSocket on Node
 
-Browsers and React Native are unaffected. On Node the client uses the global `WebSocket` (Node 22+). On older Node, or to use `ws` anyway, pass an implementation:
-
-```ts
-// v10
-import WS from 'ws';
-import { StreamChat } from 'stream-chat';
-
-const client = new StreamChat(apiKey, {
-  client: {
-    allowServerSideConnect: true,
-    wsConnection: { webSocketImpl: WS as unknown as typeof WebSocket },
-  },
-});
-```
-
-The cast is required (`ws` is not assignable to `typeof WebSocket`). Ref: websocket-on-node.
+Browsers and React Native are unaffected. On Node the client opens the global `WebSocket` (Node 22+, which `engines.node` requires). There is no option to pass an implementation. Ref: websocket-on-node.
 
 <a id="s1-3-statestore-moved-to-stream-iostate-store"></a>
 

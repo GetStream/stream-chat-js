@@ -1,4 +1,5 @@
 import { generateChannel } from './test-utils/generateChannel';
+import { markSocketDown, markSocketUp } from './test-utils/socket';
 import { generateMember } from './test-utils/generateMember';
 import { generateMsg } from './test-utils/generateMessage';
 import { generateUser } from './test-utils/generateUser';
@@ -9,7 +10,6 @@ import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse'
 
 import { Channel, ChannelState, ChannelWatchStatus, StreamChat } from '../../src';
 import { StateStore } from '@stream-io/state-store';
-import { StableWSConnection } from '../../src/connection';
 import {
 	DEFAULT_QUERY_CHANNEL_MESSAGE_LIST_PAGE_SIZE,
 	DEFAULT_QUERY_CHANNELS_MS_BETWEEN_RETRIES,
@@ -405,8 +405,8 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 		client.user = user;
 		client.user = { id: user.id };
 		client.wsPromise = Promise.resolve();
-		client.tokenManager.getToken = () => 'mock-token';
-		client.tokenManager.tokenReady = () => Promise.resolve();
+		client._getToken = () => 'mock-token';
+		client._tokenReady = () => Promise.resolve();
 		// A connection id is what makes a watch possible at all: the request layer holds any request
 		// that watches or subscribes to presence until one exists.
 		client.wsConnection._setStatus({ isHealthy: true });
@@ -458,17 +458,15 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 
 	/** A socket that dropped: the id is invalidated and a fresh deferred armed for the reconnect. */
 	const socketDown = () => {
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
-		socket._setHealth(true);
-		socket._setHealth(false);
+		const socket = client.wsConnection;
+		markSocketUp(socket);
+		markSocketDown(socket);
 		return socket;
 	};
 
 	it('rejects at once when nothing is being opened, rather than waiting', async () => {
 		// No socket, and none being opened, so no amount of waiting would produce an id. The error says
 		// what to do about it instead.
-		client.wsConnection.connection = null;
 		client.connectionIdManager.reset();
 
 		await expect(channel.watch()).rejects.toThrow(/No connection id is available/);
@@ -520,9 +518,7 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	it('rejects at once after a deliberate closeConnection', async () => {
 		// The mobile backgrounding path. The absence of a socket is intentional there, so opening a
 		// channel must fail immediately rather than wait for a reconnect that is not coming.
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		socket.isDisconnected = true;
-		client.wsConnection.connection = socket;
+		await client.wsConnection.disconnect();
 		client.connectionIdManager.reset();
 
 		await expect(channel.watch()).rejects.toThrow(/No connection id is available/);
@@ -674,10 +670,10 @@ describe('Channel watch status (channel.state.watchStatus)', function () {
 	it('is demoted when the WS connection reports itself unhealthy', async () => {
 		await channel.watch();
 		const sweep = vi.spyOn(client.channelManager, 'markChannelsWatchInterrupted');
-		const connection = new StableWSConnection({ wsConnection: client.wsConnection });
-		connection.isHealthy = true;
+		const connection = client.wsConnection;
+		markSocketUp(connection);
 
-		connection._setHealth(false);
+		markSocketDown(connection);
 
 		expect(sweep).toHaveBeenCalledTimes(1);
 	});

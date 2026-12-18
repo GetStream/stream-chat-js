@@ -1,8 +1,4 @@
-import type {
-  ConnectionRecoveryManagerConfig,
-  NetworkConnectionObserverConfig,
-  WSConnectionConfig,
-} from '../connection';
+import type { ConnectionRecoveryManagerConfig, WSConnectionConfig } from '../connection';
 import type {
   ChannelDeclarativeConfig,
   ClientDeclarativeConfig,
@@ -462,25 +458,16 @@ const CONNECTION_RECOVERY_FIELDS: Record<
   },
 };
 
-const NETWORK_CONNECTION_FIELDS: Record<
-  keyof NetworkConnectionObserverConfig,
-  ConfigNode
-> = {
+const NETWORK_CONNECTION_FIELDS: Record<'statusReporter', ConfigNode> = {
   statusReporter: {
     description:
-      "The platform listener that reports the device's network status. A browser reporter is installed automatically; everywhere else a stand-in mirrors the WebSocket until a real one is supplied, so React Native should still install its own.",
+      "The platform listener that reports the device's network status. A browser reporter is installed automatically; everywhere else the status stays unknown until one is supplied, so React Native should install its own.",
     kind: 'value',
     type: 'function',
   },
 };
 
 const WS_CONNECTION_FIELDS: Record<keyof WSConnectionConfig, ConfigNode> = {
-  connection: {
-    description:
-      'A pre-built `StableWSConnection` to use instead of constructing one. A test seam; `client.config.reset()` discards it and the next connect builds a real socket.',
-    kind: 'value',
-    type: 'object',
-  },
   connectTimeoutMs: {
     description:
       "How long `connect()` waits for the server's hello before giving up. The default of 15s allows between two and three attempts of the underlying retry.",
@@ -515,12 +502,6 @@ const WS_CONNECTION_FIELDS: Record<keyof WSConnectionConfig, ConfigNode> = {
     description: 'Extra query parameters appended to the WebSocket URL.',
     kind: 'value',
     type: 'object',
-  },
-  webSocketImpl: {
-    description:
-      'The `WebSocket` constructor to open the socket with, for hosts with no usable global, such as a Node process or a test wanting a fake socket. Defaults to the global `WebSocket`.',
-    kind: 'value',
-    type: 'function',
   },
 };
 

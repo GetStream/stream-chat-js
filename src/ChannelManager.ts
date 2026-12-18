@@ -763,9 +763,8 @@ export class ChannelManager extends WithSubscriptions {
   /**
    * Demotes every `Watching` channel to `WasWatching`: the server keys watches by connection ID, so
    * a dropped socket ends them all. Channels stopped on purpose or disconnected stay `NotWatching`.
-   * Called when the socket goes unhealthy or offline (`StableWSConnection`, `WSConnectionFallback`)
-   * and by `closeConnection()`, whose `disconnect()` writes health through `_applyHealth` and never
-   * reaches `_setHealth`.
+   * Called when the socket goes unhealthy or offline (`WSConnection`, `WSConnectionFallback`)
+   * and by `closeConnection()`, whose deliberate close does not count as an interruption there.
    *
    * @internal
    */

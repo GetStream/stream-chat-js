@@ -17,5 +17,7 @@ export default defineConfig({
     // mocks before each test brings back the vitest 3 / Jest convention these tests
     // were written against.
     restoreMocks: true,
+    // A test that installs a fake `WebSocket` must not leave it for the next file's tests.
+    unstubGlobals: true,
   },
 });

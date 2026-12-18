@@ -19,7 +19,7 @@ import type { MessageDeliveryReporterConfig } from '../messageDelivery/MessageDe
 import type { ThreadManagerConfig } from '../thread_manager';
 import type {
   ConnectionRecoveryManagerConfig,
-  NetworkConnectionObserverConfig,
+  NetworkStatusReporter,
   WSConnectionConfig,
 } from '../connection';
 import type { MessageOperationsConfig } from '../messageOperations/MessageOperations';
@@ -142,10 +142,9 @@ export type ClientDeclarativeConfig = {
   messageDelivery?: Partial<MessageDeliveryReporterConfig>;
   /**
    * The platform listener that reports the device's network, which React Native and other hosts supply
-   * here. Defaults to browser events, else a reporter that mirrors the WebSocket. `Partial`, not
-   * `DeepPartial`: the only field holds a function, which `DeepPartial` would descend into.
+   * here. Defaults to browser events; elsewhere the status stays unknown until one is supplied.
    */
-  networkConnection?: Partial<NetworkConnectionObserverConfig>;
+  networkConnection?: { statusReporter?: NetworkStatusReporter };
   threads?: Partial<ThreadManagerConfig>;
   /** `Partial`, not `DeepPartial`: fields are flat or class instances, which it would descend into. */
   wsConnection?: Partial<WSConnectionConfig>;

@@ -1,4 +1,6 @@
 import sinon from 'sinon';
+import { markSocketDown, markSocketUp, stubSocketConnect } from './test-utils/socket';
+import { tokenFor } from './test-utils/FakeWebSocket';
 import { CanceledError } from 'axios';
 import { generateMsg } from './test-utils/generateMessage';
 import { getClientWithUser } from './test-utils/getClient';
@@ -7,7 +9,8 @@ import * as utils from '../../src/utils';
 import { StreamChat } from '../../src/client';
 import { ChatApi } from '../../src/gen-imports';
 import { chatLoggerSystem } from '../../src/logger';
-import { StableWSConnection } from '../../src/connection';
+import { CoordinatorSocketError } from '@stream-io/ws';
+import { WSConnection } from '../../src/connection';
 import { WSFallbackConnectionState } from '../../src/connection/wsConnection/WSConnectionFallback';
 import { mockChannelQueryResponse } from './test-utils/mockChannelQueryResponse';
 import { generateThreadResponse } from './test-utils/generateThreadResponse';
@@ -104,7 +107,7 @@ describe('StreamChat getInstance', () => {
 				},
 			},
 		});
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 
 		const requestSpy = vi
 			.spyOn(client.axiosInstance, 'request')
@@ -124,7 +127,7 @@ describe('StreamChat getInstance', () => {
 	// from it may reach the query string.
 	it('getAppSettings forwards requestOptions passed after the empty request slot', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		const controller = new AbortController();
 
 		const requestSpy = vi
@@ -145,7 +148,7 @@ describe('StreamChat getInstance', () => {
 	// `appSettingsPromise` reader fails for the rest of the session.
 	it('getAppSettings does not keep a failed request', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		const requestSpy = vi
 			.spyOn(client.axiosInstance, 'request')
 			.mockRejectedValueOnce(new Error('Network Error'))
@@ -162,7 +165,7 @@ describe('StreamChat getInstance', () => {
 
 	it('getAppSettings keeps a newer request when an older one fails', async () => {
 		const client = new StreamChat('key');
-		client.tokenManager.getToken = () => 'mock-token';
+		client._getToken = () => 'mock-token';
 		let rejectFirst;
 		vi.spyOn(client.axiosInstance, 'request')
 			.mockImplementationOnce(
@@ -276,7 +279,7 @@ describe('Client userMuteStatus', function () {
 describe('Client anonymous auth type', () => {
 	it('should stay anonymous after the hello event replaces client.user', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 		client._setUser({ id: 'local-anon-id', anon: true });
 
 		expect(client.anonymous).to.be.true;
@@ -299,7 +302,7 @@ describe('Client anonymous auth type', () => {
 
 	it('should send an empty token rather than omitting it for anonymous sessions', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 
 		expect(client.api._getToken()).to.equal('');
 	});
@@ -308,7 +311,7 @@ describe('Client anonymous auth type', () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		const token =
 			'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYW1pbiJ9.1R88K_f1CC2yrR6j1_OzMEbasfS_dxRSNbundEDBlJI';
-		await client.tokenManager.setTokenOrProvider(token, { id: 'amin' });
+		await client._setToken({ id: 'amin' }, token);
 
 		expect(client.anonymous).to.be.false;
 		expect(client.getAuthType()).to.equal('jwt');
@@ -317,10 +320,10 @@ describe('Client anonymous auth type', () => {
 
 	it('should reset the anonymous flag on disconnect', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		await client.tokenManager.setTokenOrProvider('', { id: 'local-anon-id', anon: true });
+		await client._setToken({ id: 'local-anon-id', anon: true }, '');
 		expect(client.anonymous).to.be.true;
 
-		client.tokenManager.reset();
+		await client.disconnectUser();
 
 		expect(client.anonymous).to.be.false;
 		expect(client.getAuthType()).to.equal('jwt');
@@ -362,7 +365,7 @@ describe('Client createGuest', () => {
 		await client.createGuest({ user: { id: 'guest-1' } });
 
 		expect(client.anonymous).to.be.false;
-		expect(client.tokenManager.token).to.be.undefined;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should restore state even when the request fails', async () => {
@@ -372,13 +375,13 @@ describe('Client createGuest', () => {
 		await expect(client.createGuest({ user: { id: 'guest-1' } })).rejects.toThrow(/boom/);
 
 		expect(client.anonymous).to.be.false;
-		expect(client.tokenManager.token).to.be.undefined;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should not touch the auth mode of an already authenticated client', async () => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		const token = 'xyz.eyJ1c2VyX2lkIjoiYW1pbiJ9.xyz';
-		await client.tokenManager.setTokenOrProvider(token, { id: 'amin' });
+		await client._setToken({ id: 'amin' }, token);
 
 		let authTypeDuringRequest;
 		sinon.stub(ChatApi.prototype, 'createGuest').callsFake(async () => {
@@ -629,11 +632,11 @@ describe('Client openConnection', () => {
 	let client;
 
 	beforeEach(() => {
-		// `connect()` always builds its own StableWSConnection, so the seam is the prototype.
+		// `connect()` always builds its own socket, so the seam is the prototype.
 		// `isConnecting` has to flip synchronously — that is what the second `openConnection()`
 		// call reads to decide it should hand back the in-flight promise.
-		sinon.stub(StableWSConnection.prototype, 'connect').callsFake(function () {
-			this.isConnecting = true;
+		sinon.stub(WSConnection.prototype, 'connect').callsFake(function () {
+			Object.defineProperty(this, 'isConnecting', { configurable: true, value: true });
 			return new Promise((resolve) => {
 				setTimeout(() => {
 					resolve({
@@ -705,11 +708,8 @@ describe('Client watching requests across close/reopen', () => {
 	const setup = () => {
 		HeldWebSocket.instances = [];
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
-		client.wsConnection.updateConfig({ webSocketImpl: HeldWebSocket });
-		client.tokenManager.getToken = () => 'mock-token';
-		client.tokenManager.tokenReady = () => Promise.resolve();
-		client.tokenManager.loadToken = () => Promise.resolve('mock-token');
-		client._setToken = () => Promise.resolve('mock-token');
+		vi.stubGlobal('WebSocket', HeldWebSocket);
+		client._getToken = () => tokenFor('user');
 
 		// stubbed below _doRequest so the connection-id gate itself still runs
 		const request = vi
@@ -725,7 +725,7 @@ describe('Client watching requests across close/reopen', () => {
 	it('finishes an in-flight watching request against the reopened socket', async () => {
 		const { client, request } = setup();
 
-		const connecting = client.connectUser({ id: 'user' }, 'mock-token').then(
+		const connecting = client.connectUser({ id: 'user' }, tokenFor('user')).then(
 			() => 'resolved',
 			(error) => 'rejected: ' + error.message,
 		);
@@ -756,7 +756,7 @@ describe('Client watching requests across close/reopen', () => {
 	it('rejects an in-flight watching request on disconnectUser', async () => {
 		const { client, request } = setup();
 
-		client.connectUser({ id: 'user' }, 'mock-token').catch(() => {});
+		client.connectUser({ id: 'user' }, tokenFor('user')).catch(() => {});
 		await flush();
 		const query = client.queryChannels().then(
 			() => 'resolved',
@@ -778,19 +778,16 @@ describe('Client watching requests across close/reopen', () => {
 	it('leaves the next watching request waiting when the reopen fails and the socket is retrying', async () => {
 		const { client, request } = setup();
 		client._setUser({ id: 'user' });
+		await client._setToken({ id: 'user' }, tokenFor('user'));
 
-		vi.spyOn(StableWSConnection.prototype, 'connect').mockImplementation(
-			async function () {
-				this.isDisconnected = false;
-				this.client.connectionIdManager.arm();
-				throw new Error(JSON.stringify({ message: 'connect failed', isWSFailure: true }));
-			},
-		);
+		stubSocketConnect(async () => {
+			throw new CoordinatorSocketError('handshake-timeout', 'connect failed');
+		});
 
 		client.openConnection().catch(() => {});
 		await flush();
 
-		// a WS failure leaves StableWSConnection retrying, so the request waits for that rather
+		// a WS failure leaves the socket retrying, so the request waits for that rather
 		// than being told no connection is being established
 		const query = client.queryChannels();
 		expect(await settled(query)).to.equal('pending');
@@ -803,34 +800,26 @@ describe('Client watching requests across close/reopen', () => {
 });
 
 describe('Client connection id after a failed initial connect', () => {
-	// what `_waitForHealthy` throws: the flag rides in the JSON message, not as a property
+	// what the socket rejects with: a timeout while it keeps dialling, or a refusal it gave up on
 	const connectError = (isWSFailure) =>
-		new Error(
-			JSON.stringify({
-				code: '',
-				StatusCode: '',
-				message: 'initial WS connection could not be established',
-				isWSFailure,
-			}),
-		);
+		isWSFailure
+			? new CoordinatorSocketError('handshake-timeout', 'timed out')
+			: new CoordinatorSocketError('refused', 'refused', { code: 5, statusCode: 403 });
 
 	const openConnectionFailingWith = async (error) => {
 		const client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		client._setUser({ id: 'user' });
+		await client._setToken({ id: 'user' }, tokenFor('user'));
 
-		vi.spyOn(StableWSConnection.prototype, 'connect').mockImplementation(
-			async function () {
-				// mirrors _connect(), which arms before anything can await a connection id
-				this.client.connectionIdManager.arm();
-				throw error;
-			},
-		);
+		stubSocketConnect(async () => {
+			throw error;
+		});
 
 		await client.openConnection().catch(() => {});
 		return client;
 	};
 
-	it('keeps waiters waiting when the socket failed and StableWSConnection is retrying', async () => {
+	it('keeps waiters waiting when the socket failed and the socket is retrying', async () => {
 		const client = await openConnectionFailingWith(connectError(true));
 
 		// onerror/onclose fired _reconnect() before this rejected, so the retry owns recovery:
@@ -857,10 +846,10 @@ describe('Client wsPromise close/reopen race', () => {
 	const timeout = (ms) =>
 		new Promise((resolve) => setTimeout(() => resolve('timeout'), ms));
 
-	// `client.connect()` builds its own StableWSConnection unconditionally, so the seam is
+	// `client.connect()` builds its own socket unconditionally, so the seam is
 	// `connect` itself rather than an injected socket: the stub installs the object the rest of
 	// the client reads (`isConnecting` / `isHealthy` / `disconnect`), drives the connection-id
-	// lifecycle the way StableWSConnection does, and hands back a promise the test settles by hand.
+	// lifecycle the way WSConnection does, and hands back a promise the test settles by hand.
 	const createClientWithHangingConnect = () => {
 		const connectResolvers = [];
 		let failNext = false;
@@ -873,7 +862,7 @@ describe('Client wsPromise close/reopen race', () => {
 			disconnect() {
 				this.isConnecting = false;
 				this.isHealthy = false;
-				// mirrors StableWSConnection.disconnect(): the id dies with the socket
+				// mirrors WSConnection.disconnect(): the id dies with the socket
 				client.connectionIdManager.reset();
 				return Promise.resolve();
 			},
@@ -978,7 +967,7 @@ describe('Client wsPromise close/reopen race', () => {
 		const { client, connectResolvers } = createClientWithHangingConnect();
 
 		client.openConnection().catch(() => {});
-		// StableWSConnection._reconnect() settles the connect promises on every successful
+		// A redial settles the connect promises on every successful
 		// reconnect, so this can land while the original connect() is still pending
 		client._settleConnectPromises();
 
@@ -1098,15 +1087,14 @@ describe('Client connectUser', () => {
 	});
 
 	it('drops the connection id when the socket goes down', () => {
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
-		socket._setHealth(true);
+		const socket = client.wsConnection;
+		markSocketUp(socket);
 		client.connectionIdManager.resolveConnectionId('ID');
 		expect(client.connectionIdManager.connectionId).to.equal('ID');
 
 		// The server keys watches by this id and rejects a request carrying one it has closed, so a
 		// value here always names a connection the server still holds.
-		socket._setHealth(false);
+		markSocketDown(socket);
 		expect(client.wsConnection.isHealthy).to.be.false;
 		expect(client.connectionIdManager.connectionId).to.equal(undefined);
 	});
@@ -1123,8 +1111,7 @@ describe('Client connectUser', () => {
 
 	it('drops the connection id when the socket closes', async () => {
 		client.connectionIdManager.resolveConnectionId('ID');
-		const socket = new StableWSConnection({ wsConnection: client.wsConnection });
-		client.wsConnection.connection = socket;
+		const socket = client.wsConnection;
 		// the socket was never opened, so disconnect() only has to run its teardown
 		socket.ws = undefined;
 
@@ -1140,26 +1127,25 @@ describe('Client connectUser', () => {
 describe('Client disconnectUser', () => {
 	it(`it should reset token manager after WS is disconnected, but before disconnect promise is resolved`, async () => {
 		const client = new StreamChat('', '');
-		client.tokenManager = {
-			reset: sinon.spy(),
-		};
+		const tokenManager = { reset: sinon.spy() };
+		client.tokenManager = tokenManager;
 		const { resolve, promise } = Promise.withResolvers();
 		client.wsConnection = { disconnect: () => promise };
 		const disconnectPromise = client.disconnectUser();
-		expect(client.tokenManager.reset.called).to.be.false;
+		expect(tokenManager.reset.called).to.be.false;
 		resolve();
 		await disconnectPromise;
-		expect(client.tokenManager.reset.called).to.be.true;
+		expect(tokenManager.reset.called).to.be.true;
+		expect(client.tokenManager).to.be.undefined;
 	});
 
 	it('should reset token manager even if WS disconnect fails', async () => {
 		const client = new StreamChat('', '');
-		client.tokenManager = {
-			reset: sinon.spy(),
-		};
+		const tokenManager = { reset: sinon.spy() };
+		client.tokenManager = tokenManager;
 		client.wsConnection = { disconnect: () => Promise.reject() };
 		await expect(client.disconnectUser()).rejects.toThrow();
-		expect(client.tokenManager.reset.called).to.be.true;
+		expect(tokenManager.reset.called).to.be.true;
 	});
 
 	describe('when a user connects before the close settles', () => {
@@ -1176,20 +1162,19 @@ describe('Client disconnectUser', () => {
 		});
 
 		it('keeps the next user token', async () => {
-			await client.connectUser({ id: 'a' }, async () => 'token-a');
+			await client.connectUser({ id: 'a' }, async () => tokenFor('a'));
 
 			const disconnectPromise = client.disconnectUser();
-			await client.connectUser({ id: 'b' }, async () => 'token-b');
+			await client.connectUser({ id: 'b' }, async () => tokenFor('b'));
 			resolveClose();
 			await disconnectPromise;
 
-			expect(client.tokenManager.token).to.equal('token-b');
-			expect(client.tokenManager.user.id).to.equal('b');
+			expect(client.tokenManager.token).to.equal(tokenFor('b'));
 		});
 
 		it('keeps the token of the same user reconnecting', async () => {
 			const user = { id: 'a' };
-			const tokenProvider = async () => 'token-a';
+			const tokenProvider = async () => tokenFor('a');
 			await client.connectUser(user, tokenProvider);
 
 			const disconnectPromise = client.disconnectUser();
@@ -1197,12 +1182,11 @@ describe('Client disconnectUser', () => {
 			resolveClose();
 			await disconnectPromise;
 
-			expect(client.tokenManager.token).to.equal('token-a');
-			expect(client.tokenManager.user).to.equal(user);
+			expect(client.tokenManager.token).to.equal(tokenFor('a'));
 		});
 
 		it('keeps an anonymous user anonymous', async () => {
-			await client.connectUser({ id: 'a' }, async () => 'token-a');
+			await client.connectUser({ id: 'a' }, async () => tokenFor('a'));
 
 			const disconnectPromise = client.disconnectUser();
 			await client.connectAnonymousUser();
@@ -3438,9 +3422,10 @@ describe('Client WSFallback', () => {
 	const userToken =
 		'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiYW1pbiJ9.1R88K_f1CC2yrR6j1_OzMEbasfS_dxRSNbundEDBlJI';
 	const wsFailure = () =>
-		Object.assign(new Error('initial WS connection could not be established'), {
-			isWSFailure: true,
-		});
+		new CoordinatorSocketError(
+			'handshake-timeout',
+			'initial WS connection could not be established',
+		);
 	let client;
 	let socketConnect;
 
@@ -3474,13 +3459,9 @@ describe('Client WSFallback', () => {
 	beforeEach(() => {
 		client = new StreamChat('key', { client: { allowServerSideConnect: true } });
 		client.config.set({ client: { wsConnection: { enableWSFallback: true } } });
-		// As the real socket does: arms the connection id before failing.
-		socketConnect = vi
-			.spyOn(StableWSConnection.prototype, 'connect')
-			.mockImplementation(async () => {
-				client.connectionIdManager.arm();
-				throw wsFailure();
-			});
+		socketConnect = stubSocketConnect(async () => {
+			throw wsFailure();
+		});
 	});
 
 	afterEach(async () => {
@@ -3508,7 +3489,7 @@ describe('Client WSFallback', () => {
 
 		expect(health).toMatchObject({ type: 'connection.ok', connection_id: 'new_id' });
 		// the socket's own connect timeout, not a shortened one
-		expect(socketConnect).toHaveBeenCalledWith(undefined);
+		expect(socketConnect).toHaveBeenCalledWith(15_000);
 		expect(client.wsConnection.fallback.state).toBe(WSFallbackConnectionState.Connected);
 		expect(client.wsConnection.isHealthy).toBe(true);
 		expect(client.connectionIdManager.connectionId).toBe('new_id');
@@ -3595,7 +3576,6 @@ describe('Client WSFallback', () => {
 	it('should route network status to the long-poll', async () => {
 		fakeLongPoll();
 		await client.connectUser({ id: 'amin' }, userToken);
-		const socketApply = vi.spyOn(client.wsConnection.connection, '_applyNetworkStatus');
 		client.networkConnection.setStatusReporter(null);
 
 		client.networkConnection.setStatus(false);
@@ -3609,7 +3589,6 @@ describe('Client WSFallback', () => {
 			),
 		);
 		expect(client.wsConnection.isHealthy).toBe(true);
-		expect(socketApply).not.toHaveBeenCalled();
 	});
 
 	it('should report the long-poll connect as in flight', async () => {
@@ -3641,7 +3620,6 @@ describe('Client WSFallback', () => {
 
 	it('should ignore fallback if a network reporter says the device is offline', async () => {
 		fakeLongPoll();
-		client.networkConnection.setStatusReporter(null);
 		client.networkConnection.setStatus(false);
 
 		await expect(client.connectUser({ id: 'amin' }, userToken)).rejects.toThrow(
@@ -3649,18 +3627,5 @@ describe('Client WSFallback', () => {
 		);
 
 		expect(client.wsConnection.fallback).toBeUndefined();
-	});
-
-	it('should fall back anyway when the offline reading only mirrors the WebSocket', async () => {
-		fakeLongPoll();
-		// the host default without a network API: its "offline" only means the socket is down
-		expect(client.networkConnection.usesDefaultWSConnectionNetworkStatusReporter).toBe(
-			true,
-		);
-		client.networkConnection.state.partialNext({ isOnline: false });
-
-		await client.connectUser({ id: 'amin' }, userToken);
-
-		expect(client.wsConnection.fallback.state).toBe(WSFallbackConnectionState.Connected);
 	});
 });

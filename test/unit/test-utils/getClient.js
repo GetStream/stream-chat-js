@@ -3,7 +3,7 @@ import { generateUUIDv4 as uuidv4 } from '../../../src/utils';
 
 export const getClientWithUser = (user) => {
 	const chatClient = new StreamChat('');
-	chatClient.tokenManager.getToken = () => 'mock-token';
+	chatClient._getToken = () => 'mock-token';
 	const clientUser = user || { id: uuidv4() };
 
 	chatClient.connectUser = () => {

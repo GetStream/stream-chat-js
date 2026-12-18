@@ -9,7 +9,13 @@ import { ChannelWatchStatus } from './channel_state';
 import { ClientState } from './client_state';
 import { UploadManager } from './uploadManager';
 import { DevToken } from './signing';
-import { TokenManager, type TokenManagerMinimalUser } from './token_manager';
+import { NetworkMonitor, TokenManager } from '@stream-io/ws';
+import type { NetworkStatusReporter } from '@stream-io/ws';
+import {
+  TOKEN_MISMATCH_MESSAGE,
+  toTokenError,
+} from './connection/wsConnection/connectError';
+import { UserFromToken } from './signing';
 import { ApiClient } from './api-client';
 import {
   axiosParamsSerializer,
@@ -71,7 +77,6 @@ import { ChannelManager } from './ChannelManager';
 import {
   ConnectionIdManager,
   ConnectionRecoveryManager,
-  NetworkConnectionObserver,
   WSConnection,
 } from './connection';
 import { MessageDeliveryReporter } from './messageDelivery';
@@ -104,6 +109,9 @@ import { ChatApi } from './gen-imports';
 import type { StreamResponse } from './types';
 
 const logger = chatLoggerSystem.getLogger('client');
+
+/** What the token handling needs of a user. */
+type MinimalUser = { id: string; anon?: boolean };
 const offlineDbLogger = chatLoggerSystem.getLogger('offline-db');
 
 export type QueryChannelsResponseWithChannels = Omit<
@@ -159,13 +167,15 @@ export class StreamChat extends ChatApi {
    */
   connectionRecovery: ConnectionRecoveryManager;
   /**
-   * The device's network status, separate from the WebSocket's ({@link wsConnection}). Platforms
-   * report it through `client.config.set({ client: { networkConnection: { statusReporter } } })` or
-   * `client.networkConnection.setStatusReporter(...)`. Browsers get a reporter automatically;
-   * elsewhere a stand-in mirrors the WebSocket. `isOnline` is `undefined` (unknown, not offline)
-   * until something reports.
+   * The device's network status, separate from the WebSocket's ({@link wsConnection}): the
+   * `NetworkMonitor` of `@stream-io/ws`, which the WebSocket reads too. Platforms report it through
+   * `client.config.set({ client: { networkConnection: { statusReporter } } })` or
+   * `client.networkConnection.setStatusReporter(...)`. Browsers get a reporter automatically.
+   * `isOnline` is `undefined` (unknown, not offline) until something reports.
    */
-  networkConnection: NetworkConnectionObserver;
+  networkConnection: NetworkMonitor;
+  /** The reporter the config last named, to tell a changed declaration from a re-derivation. */
+  private declaredNetworkStatusReporter?: NetworkStatusReporter;
   /**
    * The connection ID (the WebSocket's, or the long-poll's after an `enableWSFallback` switch). A
    * request with `watch` or `presence` waits here for the handshake (see `requiresConnectionId`).
@@ -210,7 +220,12 @@ export class StreamChat extends ChatApi {
   readonly globalUnreadCounts: StateStore<GlobalUnreadCountsState>;
   setUserPromise: ConnectAPIResponse | null;
   state: ClientState;
-  tokenManager: TokenManager;
+  /**
+   * Holds the user's token for the requests and the WebSocket alike. Set by `connectUser`, unset
+   * for an anonymous user and after `disconnectUser`.
+   */
+  tokenManager?: TokenManager;
+  private _isAnonymous = false;
   user?: ClientUser;
   userAgent?: string;
   wsBaseURL?: string;
@@ -232,7 +247,7 @@ export class StreamChat extends ChatApi {
     return !this.browser;
   }
   get anonymous(): boolean {
-    return this.tokenManager.isAnonymous;
+    return this._isAnonymous;
   }
   get userId() {
     return this.user?.id;
@@ -328,19 +343,15 @@ export class StreamChat extends ChatApi {
       this.setBaseURL(`http://${streamLocalTestHost}`);
     }
 
-    // Both before the WebSocket, which subscribes to the network store and drives the ID's
-    // lifecycle.
+    // Both before the WebSocket, which subscribes to the network and drives the ID's lifecycle.
     this.connectionIdManager = new ConnectionIdManager();
-    this.networkConnection = new NetworkConnectionObserver({ client: this });
-    this.networkConnection.registerSubscriptions();
+    this.networkConnection = new NetworkMonitor({ logger });
 
     // The socket itself opens in `connectUser`.
     this.wsConnection = new WSConnection({ client: this });
     this.wsConnection.registerSubscriptions();
     this.wsPromise = null;
     this.setUserPromise = null;
-
-    this.tokenManager = new TokenManager();
 
     this.messageStore = new EntityStore<LocalMessage>({
       getEntityId: (message) => message.id,
@@ -397,8 +408,13 @@ export class StreamChat extends ChatApi {
     const config = this.config.getConfig('client');
 
     this.connectionRecovery.initializeConfig(config?.connectionRecovery);
-    // Installs the platform listener named by the slice, falling back to the browser default.
-    this.networkConnection.initializeConfig(config?.networkConnection);
+    // Only a changed declaration is installed: installing forgets the last status, and a
+    // re-derivation must not undo a `setStatusReporter()` call.
+    const statusReporter = config?.networkConnection?.statusReporter;
+    if (statusReporter !== this.declaredNetworkStatusReporter) {
+      this.declaredNetworkStatusReporter = statusReporter;
+      this.networkConnection.setStatusReporter(statusReporter);
+    }
     this.wsConnection.initializeConfig(config?.wsConnection);
     this.reminders.initializeConfig(config?.reminders);
     this.threads.initializeConfig(config?.threads);
@@ -554,7 +570,7 @@ export class StreamChat extends ChatApi {
           this.disconnectUser();
         } else if (!isWSFailure(err as APIError)) {
           // A terminal failure (rejected token, bad API key) will not fix itself: close the socket
-          // so `StableWSConnection` stops retrying.
+          // so the socket stops retrying.
           this.closeConnection();
         }
       }
@@ -573,10 +589,70 @@ export class StreamChat extends ChatApi {
    */
   setUser = this.connectUser;
 
-  _setToken = (user: TokenManagerMinimalUser, userTokenOrProvider: TokenOrProvider) =>
-    this.tokenManager.setTokenOrProvider(userTokenOrProvider, user);
+  /**
+   * Holds the token or the provider of `user`, and loads the first token.
+   *
+   * @throws When the token is not a string or function, or does not match `user.id`.
+   */
+  _setToken = async (user: MinimalUser, userTokenOrProvider: TokenOrProvider) => {
+    this.tokenManager?.reset();
+    this.tokenManager = undefined;
+    this._isAnonymous = !!user.anon;
+    // Anonymous users may have no token.
+    if (user.anon && !userTokenOrProvider) return;
 
-  _setUser(user: TokenManagerMinimalUser) {
+    const isProvider = typeof userTokenOrProvider === 'function';
+    if (typeof userTokenOrProvider !== 'string' && !isProvider) {
+      throw new Error('user token should either be a string or a function');
+    }
+    // A provider's tokens are checked by the manager, as each is loaded.
+    if (!isProvider && UserFromToken(userTokenOrProvider) !== user.id) {
+      throw new Error(TOKEN_MISMATCH_MESSAGE);
+    }
+
+    const tokenManager = new TokenManager(
+      isProvider ? userTokenOrProvider : () => userTokenOrProvider,
+      // A token given as a string cannot be replaced.
+      { refreshable: isProvider, userId: user.id },
+    );
+    this.tokenManager = tokenManager;
+    try {
+      await tokenManager.getToken();
+    } catch (error) {
+      throw toTokenError(error);
+    }
+  };
+
+  /**
+   * The token requests are sent with.
+   *
+   * @internal
+   * @throws When there is no token and the user is not anonymous.
+   */
+  _getToken(): string {
+    const token = this.tokenManager?.token;
+    if (token) return token;
+    if (this._isAnonymous) return '';
+
+    throw new Error(
+      `User token is not set. Either client.connectUser wasn't called or client.disconnectUser was called`,
+    );
+  }
+
+  /**
+   * Waits for a token being loaded, and loads the first one when there is none.
+   *
+   * @internal
+   */
+  async _tokenReady(): Promise<void> {
+    try {
+      await this.tokenManager?.getToken();
+    } catch (error) {
+      throw toTokenError(error);
+    }
+  }
+
+  _setUser(user: MinimalUser) {
     // Mirrors the backend's copy of the user, with reserved and own-user properties.
     this.user = user;
     // The copy given to `connectUser`, used for requests.
@@ -806,9 +882,12 @@ export class StreamChat extends ChatApi {
 
     // Deferred so the long-poll close can still authenticate; a newer connect may have set the next
     // user and token by then.
+    const { tokenManager } = this;
     closePromise
       .finally(() => {
-        if (!this.userId) this.tokenManager.reset();
+        tokenManager?.reset();
+        if (this.tokenManager === tokenManager) this.tokenManager = undefined;
+        if (!this.userId) this._isAnonymous = false;
       })
       .catch((err) =>
         logger
@@ -839,7 +918,7 @@ export class StreamChat extends ChatApi {
     const anonymousUser = {
       id: randomId(),
       anon: true,
-    } satisfies TokenManagerMinimalUser;
+    } satisfies MinimalUser;
 
     this._setToken(anonymousUser, '');
     this._setUser(anonymousUser);
@@ -856,20 +935,15 @@ export class StreamChat extends ChatApi {
    * @returns The created guest user and its access token.
    */
   override async createGuest(...args: Parameters<ChatApi['createGuest']>) {
-    if (this.tokenManager.token || this.tokenManager.tokenProvider) {
-      return await super.createGuest(...args);
-    }
+    if (this.tokenManager) return await super.createGuest(...args);
 
-    // Set token to anonymous so API accepts the request
-    await this.tokenManager.setTokenOrProvider('', {
-      id: this.userId ?? '!anon',
-      anon: true,
-    });
-
+    // Sent as anonymous, so the API accepts the request.
+    const wasAnonymous = this._isAnonymous;
+    this._isAnonymous = true;
     try {
       return await super.createGuest(...args);
     } finally {
-      this.tokenManager.reset();
+      this._isAnonymous = wasAnonymous;
     }
   }
 
@@ -1406,7 +1480,7 @@ export class StreamChat extends ChatApi {
   /**
    * Settles the connect promises after a successful reconnect, so a held `wsPromise` /
    * `setUserPromise` stops resolving against a superseded (possibly rejected) attempt. Called by
-   * `StableWSConnection._reconnect()` and `WSConnectionFallback.connect(true)`. Recovery itself
+   * `WSConnection` when the socket redials and `WSConnectionFallback.connect(true)`. Recovery itself
    * belongs to {@link ConnectionRecoveryManager}.
    *
    * @internal
@@ -2187,25 +2261,15 @@ export class StreamChat extends ChatApi {
   }
 
   /**
-   * The JSON-encoded WebSocket auth message, sent as the first frame once the socket opens.
+   * The auth message: the WebSocket sends its `user_details` and `products` with the token as its
+   * first frame, and the long-poll fallback sends it as `longPoll()`'s `json` query param.
    *
    * @private
    */
-  _buildWSAuthMessage = () =>
-    JSON.stringify(this._buildWSAuthPayload(this.tokenManager.getToken()));
-
-  /**
-   * The auth message that {@link _buildWSAuthMessage} encodes for the WebSocket and the long-poll
-   * fallback sends as `longPoll()`'s `json` query param.
-   *
-   * @private
-   *
-   * @param token - The long-poll passes none: it authenticates through the `Authorization` header.
-   */
-  _buildWSAuthPayload = (token?: string): WSAuthMessage => ({
-    // The server requires a non-empty token but ignores one that is not JWT-shaped, so anonymous
-    // users and the long-poll send a placeholder.
-    token: token || 'anonymous',
+  _buildWSAuthPayload = (): WSAuthMessage & { products: string[] } => ({
+    // The server requires a non-empty token but ignores one that is not JWT-shaped, so the
+    // long-poll sends a placeholder. The WebSocket sends its own.
+    token: 'anonymous',
     // `connect()` rejects before reaching this when `_user` is unset.
     user_details: this._user as ConnectUserDetailsRequest,
     // Without 'chat' the server treats the connection as video-only and drops chat events and

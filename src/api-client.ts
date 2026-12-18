@@ -43,7 +43,7 @@ export class ApiClient {
   }
 
   _getToken(): string | undefined {
-    return this.client.tokenManager.getToken();
+    return this.client._getToken();
   }
 
   /**
@@ -206,7 +206,7 @@ export class ApiClient {
       };
     }
 
-    await this.client.tokenManager.tokenReady();
+    await this.client._tokenReady();
     const initialRequestConfig = this.populateRequestConfigWithDefaults(additionalConfig);
 
     const clientRequestId = initialRequestConfig.headers?.[
@@ -216,12 +216,12 @@ export class ApiClient {
     // Only a token provider can hand out a fresh token. A static token reloads to the same expired
     // value, so its request fails immediately.
     const canRefreshExpiredToken = (error: unknown) =>
-      isTokenExpiredError(error) && !this.client.tokenManager.isStatic();
+      isTokenExpiredError(error) && !!this.client.tokenManager?.refreshable;
 
     try {
       const response = await runWithRetry(
         async () => {
-          await this.client.tokenManager.tokenReady();
+          await this.client._tokenReady();
 
           const token = this._getToken();
 
@@ -251,7 +251,9 @@ export class ApiClient {
                   `The token expired on a ${type.toUpperCase()} request. Reloading the token before retrying.`,
                   { url, config },
                 );
-              this.client.tokenManager.loadToken();
+              // Requests refused with the same token share one call to the provider. The retry
+              // awaits it, and reports its failure.
+              this.client.tokenManager?.refresh(token).catch(() => undefined);
             }
 
             throw error;
