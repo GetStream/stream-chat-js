@@ -8,6 +8,20 @@ import type { MessageComposer } from '../../messageComposer';
 import type { LocalMessage } from '../../../types';
 import type { MiddlewareHandlerParams } from '../../../middleware';
 
+/**
+ * The edited message's resolved collections that the composed references keep. A reference added in
+ * this composition has no entry until the server answers, which `getMessageCollections` reads as pending.
+ */
+const pickResolvedCollections = (
+  collections: LocalMessage['collections'],
+  collectionRefs: string[],
+): NonNullable<LocalMessage['collections']> =>
+  Object.fromEntries(
+    collectionRefs.flatMap((ref) =>
+      collections?.[ref] ? [[ref, collections[ref]]] : [],
+    ),
+  );
+
 export const createMessageComposerStateCompositionMiddleware = (
   composer: MessageComposer,
 ): MessageCompositionMiddleware => ({
@@ -19,7 +33,7 @@ export const createMessageComposerStateCompositionMiddleware = (
     }: MiddlewareHandlerParams<MessageComposerMiddlewareState>) => {
       const payload: Pick<
         LocalMessage,
-        'poll_id' | 'quoted_message_id' | 'show_in_channel'
+        'collection_refs' | 'poll_id' | 'quoted_message_id' | 'show_in_channel'
       > = {};
       if (composer.quotedMessage) {
         payload.quoted_message_id = composer.quotedMessage.id;
@@ -32,11 +46,27 @@ export const createMessageComposerStateCompositionMiddleware = (
         payload.show_in_channel = true;
       }
 
+      // An edit that removed every reference sends the empty list, so the edited copy drops them too.
+      const sendsCollectionRefs =
+        composer.collectionRefs.length > 0 ||
+        !!composer.editedMessage?.collection_refs?.length;
+      if (sendsCollectionRefs) {
+        payload.collection_refs = composer.collectionRefs;
+      }
+
       return next({
         ...state,
         localMessage: {
           ...state.localMessage,
           ...payload,
+          ...(sendsCollectionRefs
+            ? {
+                collections: pickResolvedCollections(
+                  composer.editedMessage?.collections,
+                  composer.collectionRefs,
+                ),
+              }
+            : {}),
           quoted_message: composer.quotedMessage ?? undefined,
         },
         message: {
@@ -59,7 +89,7 @@ export const createDraftMessageComposerStateCompositionMiddleware = (
     }: MiddlewareHandlerParams<MessageDraftComposerMiddlewareValueState>) => {
       const payload: Pick<
         LocalMessage,
-        'poll_id' | 'quoted_message_id' | 'show_in_channel'
+        'collection_refs' | 'poll_id' | 'quoted_message_id' | 'show_in_channel'
       > = {};
       if (composer.quotedMessage) {
         payload.quoted_message_id = composer.quotedMessage.id;
@@ -70,6 +100,10 @@ export const createDraftMessageComposerStateCompositionMiddleware = (
 
       if (composer.showReplyInChannel) {
         payload.show_in_channel = true;
+      }
+
+      if (composer.collectionRefs.length) {
+        payload.collection_refs = composer.collectionRefs;
       }
 
       return next({

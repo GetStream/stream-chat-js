@@ -398,6 +398,7 @@ describe('stream-io/message-composer-middleware/draft-own-state', () => {
       quotedMessage: undefined,
       pollId: undefined,
       showReplyInChannel: false,
+      collectionRefs: [],
     } as any;
 
     messageComposerStateMiddleware =
