@@ -37,6 +37,10 @@ This is the Feeds collections feature, made available to Chat messages.
 - Collections are per app: an app that runs Chat and Feeds as separate Stream apps keeps a copy in each.
 - The resolved data is always the collection's current data at the moment of the read. Changing a collection
   once changes it on every message that references it, including forwarded copies and quoted messages.
+- A deleted collection can be created again under the same id with an upsert. Messages that reference it
+  resolve again on their next read.
+- A collection's `updated_at` tells which of two copies is newer. It can change without the data changing (a
+  sync that rewrites every collection bumps it), so it does not say that the content changed.
 - There is no real-time event when a collection changes. Clients see the change on their next load of the
   message (opening the channel again, pagination, reconnect).
 
@@ -56,7 +60,7 @@ This is the Feeds collections feature, made available to Chat messages.
 1. Editing a message starts from the references it already has; the user can add and remove them.
 2. References the edit keeps keep showing their data while the edit is in flight. Added ones show as pending
    until the server answers.
-3. Removing every reference in an edit must remove them all (see Known limitations).
+3. Removing every reference in an edit removes them all: the edit sends an empty list.
 4. Editing never sends the resolved data back to the server; only the references are sent.
 
 ### Drafts and scheduled messages
@@ -102,18 +106,13 @@ This is the Feeds collections feature, made available to Chat messages.
 
 - **Real-time collection updates.** There is no event today. If one is added, open messages should update
   without a reload; this needs its own design.
-- **Listing or searching collections from a client.** Not part of the Chat API.
+- **Listing or searching collections from a client.** Not part of the Chat API. Collections are listed and
+  searched with the collections query API ([Query Collections](https://getstream.io/activity-feeds/docs/javascript/collections/#query-collections)),
+  which the Chat SDKs do not wrap.
 - **Forwarding.** There is no forward on the server; a forward is a new message that copies the original's
   references.
 - **Offline storage in React.** React has no offline storage; everything above except the Offline section
   applies.
-
-## Known limitations
-
-1. A full message update with an empty reference list does not remove the references yet; a partial update
-   that unsets `collection_refs` does. A fix on the server is in progress.
-2. A collection id that was deleted cannot be used again for a new collection.
-3. Scheduled messages carry their references but not the resolved collections.
 
 ## Testing
 
