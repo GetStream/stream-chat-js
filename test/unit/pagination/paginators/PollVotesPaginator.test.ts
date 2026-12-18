@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { PollVoteResponseData, StreamChat } from '../../../../src';
-import { Poll } from '../../../../src';
 import { getClientWithUser } from '../../test-utils/getClient';
 import { convertDateToTimestamp } from '../../test-utils/time';
 
@@ -35,18 +34,32 @@ const votesResponse = (
   cursors: { next?: string; prev?: string } = {},
 ) => ({ duration: '', votes, ...cursors });
 
+type AnswersParams = Omit<
+  Parameters<StreamChat['polls']['createAnswersPaginator']>[0],
+  'pollId'
+>;
+
+type OptionVotesParams = Omit<
+  Parameters<StreamChat['polls']['createOptionVotesPaginator']>[0],
+  'pollId'
+>;
+
 describe('PollVotesPaginator', () => {
   let client: StreamChat;
-  let poll: Poll;
+
+  const createAnswers = (params: AnswersParams = {}) =>
+    client.polls.createAnswersPaginator({ ...params, pollId: POLL_ID }).paginator;
+
+  const createOptionVotes = (params: OptionVotesParams) =>
+    client.polls.createOptionVotesPaginator({ ...params, pollId: POLL_ID }).paginator;
 
   beforeEach(() => {
     client = getClientWithUser({ id: 'user' });
-    poll = new Poll({ client, poll: { id: POLL_ID, options: [] } as never });
   });
 
   describe('PollAnswersPaginator', () => {
     it('leaves the page size to the server when it is given none', async () => {
-      const paginator = poll.createAnswersPaginator();
+      const paginator = createAnswers();
       const queryPollVotes = vi
         .spyOn(client, 'queryPollVotes')
         .mockResolvedValue(votesResponse([]));
@@ -60,7 +73,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('queries the comments of its poll, latest activity first, a page at a time', async () => {
-      const paginator = poll.createAnswersPaginator({
+      const paginator = createAnswers({
         paginatorOptions: { pageSize: 2 },
       });
       const queryPollVotes = vi
@@ -80,7 +93,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('keeps is_answer in the query whatever filter it is given', async () => {
-      const paginator = poll.createAnswersPaginator({
+      const paginator = createAnswers({
         filter: { is_answer: false, user_id: 'someone' } as never,
       });
       const queryPollVotes = vi
@@ -96,7 +109,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('sends the next cursor for the next page and lists a vote of two pages once', async () => {
-      const paginator = poll.createAnswersPaginator({
+      const paginator = createAnswers({
         paginatorOptions: { pageSize: 2 },
       });
       const queryPollVotes = vi.spyOn(client, 'queryPollVotes');
@@ -128,7 +141,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('takes a comment without is_answer by its answer_text', async () => {
-      const paginator = poll.createAnswersPaginator();
+      const paginator = createAnswers();
       vi.spyOn(client, 'queryPollVotes').mockResolvedValue(votesResponse([]));
       await paginator.toTail();
 
@@ -142,7 +155,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('takes a comment that arrives while its first page loads', async () => {
-      const paginator = poll.createAnswersPaginator();
+      const paginator = createAnswers();
       let resolvePage: (value: ReturnType<typeof votesResponse>) => void = () =>
         undefined;
       vi.spyOn(client, 'queryPollVotes').mockReturnValueOnce(
@@ -159,35 +172,27 @@ describe('PollVotesPaginator', () => {
       expect(paginator.items?.map(({ id }) => id)).toEqual(['a2', 'a1']);
     });
 
-    it('breaks ties of the latest activity by a given sort', async () => {
-      const paginator = poll.createAnswersPaginator({
+    it('orders by a given sort in place of the latest activity', async () => {
+      const paginator = createAnswers({
         sort: [{ direction: 1, field: 'created_at' }],
       });
       const queryPollVotes = vi
         .spyOn(client, 'queryPollVotes')
         .mockResolvedValue(votesResponse([]));
       await paginator.toTail();
-      const editedAt = convertDateToTimestamp('2024-01-05T00:00:00.000Z');
 
-      paginator.ingestItem({
-        ...makeAnswer('a', '2024-01-02T00:00:00.000Z'),
-        updated_at: editedAt,
-      });
-      paginator.ingestItem({
-        ...makeAnswer('b', '2024-01-01T00:00:00.000Z'),
-        updated_at: editedAt,
-      });
+      paginator.ingestItem(makeAnswer('a', '2024-01-02T00:00:00.000Z'));
+      paginator.ingestItem(makeAnswer('b', '2024-01-01T00:00:00.000Z'));
       paginator.ingestItem(makeAnswer('c', '2024-01-06T00:00:00.000Z'));
 
       expect(queryPollVotes.mock.calls[0][1]?.sort).toEqual([
-        { direction: -1, field: 'updated_at' },
         { direction: 1, field: 'created_at' },
       ]);
-      expect(paginator.items?.map(({ id }) => id)).toEqual(['c', 'b', 'a']);
+      expect(paginator.items?.map(({ id }) => id)).toEqual(['b', 'a', 'c']);
     });
 
     it('takes a live comment after a further page failed', async () => {
-      const paginator = poll.createAnswersPaginator();
+      const paginator = createAnswers();
       vi.spyOn(client, 'queryPollVotes')
         .mockResolvedValueOnce(
           votesResponse([makeAnswer('a1', '2024-01-01T00:00:00.000Z')], {
@@ -205,7 +210,7 @@ describe('PollVotesPaginator', () => {
     });
 
     it('matches a created_at date filter against the votes it ingests', async () => {
-      const paginator = poll.createAnswersPaginator({
+      const paginator = createAnswers({
         filter: { created_at: { $lte: new Date('2024-01-02T00:00:00.000Z') } },
       });
       vi.spyOn(client, 'queryPollVotes').mockResolvedValue(votesResponse([]));
@@ -220,7 +225,7 @@ describe('PollVotesPaginator', () => {
 
   describe('PollOptionVotesPaginator', () => {
     const makeOptionVotesPaginator = () =>
-      poll.createOptionVotesPaginator({ filter: { option_id: OPTION_ID } });
+      createOptionVotes({ filter: { option_id: OPTION_ID } });
 
     it('queries the votes of the option its filter names, newest first', async () => {
       const paginator = makeOptionVotesPaginator();
@@ -239,8 +244,8 @@ describe('PollVotesPaginator', () => {
       );
     });
 
-    it('breaks ties of newest first by a given sort', async () => {
-      const paginator = poll.createOptionVotesPaginator({
+    it('orders by a given sort in place of newest first', async () => {
+      const paginator = createOptionVotes({
         filter: { option_id: OPTION_ID },
         sort: [{ direction: 1, field: 'user_id' }],
       });
@@ -260,14 +265,13 @@ describe('PollVotesPaginator', () => {
       );
 
       expect(queryPollVotes.mock.calls[0][1]?.sort).toEqual([
-        { direction: -1, field: 'created_at' },
         { direction: 1, field: 'user_id' },
       ]);
-      expect(paginator.items?.map(({ id }) => id)).toEqual(['c', 'b', 'a']);
+      expect(paginator.items?.map(({ id }) => id)).toEqual(['b', 'a', 'c']);
     });
 
     it('sends its page size with every page', async () => {
-      const paginator = poll.createOptionVotesPaginator({
+      const paginator = createOptionVotes({
         filter: { option_id: OPTION_ID },
         paginatorOptions: { pageSize: 2 },
       });

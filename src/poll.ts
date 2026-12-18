@@ -3,8 +3,6 @@ import { nowNs } from './utils/time';
 import { CORE_NOTIFICATION_TYPE } from './notifications';
 import type { StreamChat } from './client';
 import { getMaxVotedOptionIds, OptimisticPollVotes } from './poll_optimistic_votes';
-import { PollVotesPaginator } from './pagination/paginators/PollVotesPaginator';
-import type { PollVotesPaginatorOptions } from './pagination/paginators/PollVotesPaginator';
 import type {
   CreatePollOptionRequest,
   EventPayload,
@@ -56,12 +54,6 @@ export type PollOptionVotesQueryParams = {
 
 type OptionId = string;
 
-const LATEST_ACTIVITY_FIRST: SortParamRequest[] = [
-  { direction: -1, field: 'updated_at' },
-];
-
-const NEWEST_FIRST: SortParamRequest[] = [{ direction: -1, field: 'created_at' }];
-
 export type PollState = Omit<PollResponseData, 'own_votes' | 'id'> & {
   /** Unix nanoseconds, matching every API timestamp. */
   lastActivityAt: TimestampNS; // todo: would be ideal to get this from the BE
@@ -80,7 +72,6 @@ export class Poll {
   public id: string;
   private client: StreamChat;
   private optimisticVotes: OptimisticPollVotes;
-  private votesPaginators = new Set<PollVotesPaginator>();
   // Set when server data (WS event or rehydration) confirms the close, so a failed optimistic close
   // does not reopen the poll.
   private closeConfirmed = false;
@@ -92,14 +83,6 @@ export class Poll {
     this.state = new StateStore<PollState>(this.getInitialStateFromPollResponse(poll));
     this.optimisticVotes = new OptimisticPollVotes({ client: this.client, poll: this });
   }
-
-  private ingestVoteIntoLists = (vote: PollVoteResponseData) => {
-    this.votesPaginators.forEach((paginator) => paginator.ingestItem(vote));
-  };
-
-  private removeVoteFromLists = (vote: PollVoteResponseData) => {
-    this.votesPaginators.forEach((paginator) => paginator.removeItem({ id: vote.id }));
-  };
 
   private getInitialStateFromPollResponse = (poll: PollInitOptions['poll']) => {
     const { own_votes, id: _id, ...pollResponseForState } = poll;
@@ -223,7 +206,6 @@ export class Poll {
       latest_answers: latestAnswers,
       ownAnswer,
     });
-    this.ingestVoteIntoLists(event.poll_vote);
   };
 
   public handleVoteChanged = (event: EventPayload<'poll.vote_changed'>) => {
@@ -274,7 +256,6 @@ export class Poll {
       latest_answers: latestAnswers,
       ownAnswer,
     });
-    this.ingestVoteIntoLists(event.poll_vote);
   };
 
   public handleVoteRemoved = (event: EventPayload<'poll.vote_removed'>) => {
@@ -299,7 +280,6 @@ export class Poll {
       latest_answers: latestAnswers,
       ownAnswer,
     });
-    this.removeVoteFromLists(event.poll_vote);
   };
 
   /**
@@ -352,56 +332,6 @@ export class Poll {
       ownVotesByOptionId,
     });
     this.upsertOfflineDb();
-  };
-
-  /**
-   * A new list of the poll's comments (its votes with `answer_text`), the most recently written or
-   * edited first; a given `sort` breaks ties. Keep it up to date with `registerVotesPaginator()`.
-   */
-  createAnswersPaginator = ({
-    filter,
-    paginatorOptions,
-    sort = [],
-  }: Partial<
-    Pick<PollVotesPaginatorOptions, 'filter' | 'paginatorOptions' | 'sort'>
-  > = {}) =>
-    new PollVotesPaginator({
-      client: this.client,
-      filter: { ...filter, is_answer: true },
-      paginatorOptions,
-      pollId: this.id,
-      sort: [...LATEST_ACTIVITY_FIRST, ...sort],
-    });
-
-  /**
-   * A new list of the votes for the option named by `filter.option_id`, newest first; a given
-   * `sort` breaks ties. Keep it up to date with `registerVotesPaginator()`.
-   */
-  createOptionVotesPaginator = ({
-    filter,
-    paginatorOptions,
-    sort = [],
-  }: Pick<PollOptionVotesQueryParams, 'filter'> &
-    Partial<Pick<PollVotesPaginatorOptions, 'paginatorOptions' | 'sort'>>) =>
-    new PollVotesPaginator({
-      client: this.client,
-      filter,
-      paginatorOptions,
-      pollId: this.id,
-      sort: [...NEWEST_FIRST, ...sort],
-    });
-
-  /**
-   * Keeps a list of the poll's votes up to date from the poll's vote events: new and changed votes
-   * it matches are added or moved, others leave it, and removed votes leave it.
-   *
-   * @returns A function that stops updating the list.
-   */
-  registerVotesPaginator = (paginator: PollVotesPaginator) => {
-    this.votesPaginators.add(paginator);
-    return () => {
-      this.votesPaginators.delete(paginator);
-    };
   };
 
   query = async (id: string) => {

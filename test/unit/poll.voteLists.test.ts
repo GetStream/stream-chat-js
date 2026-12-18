@@ -7,7 +7,6 @@ import type {
   PollVoteResponseData,
   StreamChat,
 } from '../../src';
-import { Poll } from '../../src';
 import { getClientWithUser } from './test-utils/getClient';
 import { convertDateToTimestamp } from './test-utils/time';
 
@@ -79,7 +78,6 @@ const voteEvent = (
 
 describe('Poll vote lists', () => {
   let client: StreamChat;
-  let poll: Poll;
   let answers: PollVotesPaginator;
   let optionVotes: PollVotesPaginator;
 
@@ -113,11 +111,11 @@ describe('Poll vote lists', () => {
     optionId: string,
     paginatorOptions?: PollVotesPaginatorOptions['paginatorOptions'],
   ) => {
-    const paginator = poll.createOptionVotesPaginator({
+    const { paginator } = client.polls.createOptionVotesPaginator({
       filter: { option_id: optionId },
       paginatorOptions,
+      pollId: POLL_ID,
     });
-    poll.registerVotesPaginator(paginator);
     return paginator;
   };
 
@@ -126,13 +124,7 @@ describe('Poll vote lists', () => {
   beforeEach(() => {
     client = getClientWithUser({ id: 'observer' });
     client.polls.registerSubscriptions();
-    client.polls.hydratePollCache([
-      { id: 'm1', poll: makePollResponse(POLL_ID) },
-      { id: 'm2', poll: makePollResponse(OTHER_POLL_ID) },
-    ] as never);
-    poll = client.polls.fromState(POLL_ID) as Poll;
-    answers = poll.createAnswersPaginator();
-    poll.registerVotesPaginator(answers);
+    answers = client.polls.createAnswersPaginator({ pollId: POLL_ID }).paginator;
     optionVotes = createOptionVotes(OPTION_1);
   });
 
@@ -151,8 +143,9 @@ describe('Poll vote lists', () => {
   });
 
   it('stops updating a list once it is unregistered', async () => {
-    const unregistered = poll.createAnswersPaginator();
-    const unregister = poll.registerVotesPaginator(unregistered);
+    const { paginator: unregistered, unregister } = client.polls.createAnswersPaginator({
+      pollId: POLL_ID,
+    });
     await load(unregistered, [makeAnswer('a1', '2024-01-01T00:00:00.000Z')]);
 
     unregister();
@@ -215,10 +208,10 @@ describe('Poll vote lists', () => {
   });
 
   it('keeps two lists of the same option with different filters apart', async () => {
-    const ownVotes = poll.createOptionVotesPaginator({
+    const { paginator: ownVotes } = client.polls.createOptionVotesPaginator({
       filter: { option_id: OPTION_1, user_id: 'voter-v1' },
+      pollId: POLL_ID,
     });
-    poll.registerVotesPaginator(ownVotes);
     await load(optionVotes, []);
     await load(ownVotes, []);
 
@@ -254,10 +247,10 @@ describe('Poll vote lists', () => {
   });
 
   it('lists a new and an edited comment after a further page that returns prev', async () => {
-    const pagedAnswers = poll.createAnswersPaginator({
+    const { paginator: pagedAnswers } = client.polls.createAnswersPaginator({
       paginatorOptions: { pageSize: 2 },
+      pollId: POLL_ID,
     });
-    poll.registerVotesPaginator(pagedAnswers);
     await loadTwoPages(
       pagedAnswers,
       [
@@ -327,8 +320,10 @@ describe('Poll vote lists', () => {
   });
 
   it('keeps two comments lists of one poll apart', async () => {
-    const ownAnswers = poll.createAnswersPaginator({ filter: { user_id: 'voter-a1' } });
-    poll.registerVotesPaginator(ownAnswers);
+    const { paginator: ownAnswers } = client.polls.createAnswersPaginator({
+      filter: { user_id: 'voter-a1' },
+      pollId: POLL_ID,
+    });
     await load(ownAnswers, [makeAnswer('a1', '2024-01-01T00:00:00.000Z')]);
     await load(answers, [
       makeAnswer('a2', '2024-01-02T00:00:00.000Z'),
@@ -342,18 +337,20 @@ describe('Poll vote lists', () => {
     expect(idsOf(answers)).toEqual(['a3', 'a2', 'a1']);
   });
 
-  it('keeps the votes of another poll out of a list registered on it', async () => {
-    const otherPoll = client.polls.fromState(OTHER_POLL_ID) as Poll;
-    otherPoll.registerVotesPaginator(answers);
-    await load(answers, []);
+  it('updates the lists of a poll that is not in the poll cache', async () => {
+    const { paginator: uncachedAnswers } = client.polls.createAnswersPaginator({
+      pollId: 'uncached-poll',
+    });
+    await load(uncachedAnswers, []);
 
     dispatch(
       voteEvent('poll.vote_casted', {
-        ...makeAnswer('x1', '2024-01-02T00:00:00.000Z'),
-        poll_id: OTHER_POLL_ID,
+        ...makeAnswer('u1', '2024-01-02T00:00:00.000Z'),
+        poll_id: 'uncached-poll',
       }),
     );
 
-    expect(idsOf(answers)).toEqual([]);
+    expect(client.polls.fromState('uncached-poll')).toBeUndefined();
+    expect(idsOf(uncachedAnswers)).toEqual(['u1']);
   });
 });
