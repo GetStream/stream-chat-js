@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { isBuiltin } from 'node:module';
 import { resolve } from 'node:path';
 import {
@@ -7,7 +8,24 @@ import {
   type Rolldown,
 } from 'vite';
 import packageJson from './package.json' with { type: 'json' };
-import getPackageVersion from './scripts/get-package-version.mjs';
+
+// semantic-release writes the release version before npm runs prepare.
+// Local builds use the nearest reachable tag when Git history is available.
+const getPackageVersion = () => {
+  if (packageJson.version !== '0.0.0-development') return packageJson.version;
+
+  try {
+    return execFileSync('git', ['describe', '--tags', '--abbrev=0'], {
+      cwd: import.meta.dirname,
+      encoding: 'utf8',
+      stdio: 'pipe',
+    })
+      .trim()
+      .replace(/^v/, '');
+  } catch {
+    return packageJson.version;
+  }
+};
 
 const { dependencies, peerDependencies } = packageJson as {
   dependencies: Record<string, string>;
@@ -98,7 +116,7 @@ export default defineConfig({
     nodeCjs: library('node', 'cjs', 'cjs/index.node.js'),
   },
   build: {
-    target: 'es2020',
+    target: 'es2022',
     minify: false,
     sourcemap: true,
     // All three environments share dist with tsc.
