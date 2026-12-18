@@ -89,7 +89,7 @@ export type ChannelDeclarativeConfig = {
   scheduledMessagesPaginator?: ImportedDeclarativePaginatorConfig;
   /** Typing indicators, ANDed with the channel type's `typing_events`. */
   typingEvents?: Partial<ChannelConfig['typingEvents']>;
-  /** Read receipts, ANDed with the channel type's `read_events`. */
+  /** The user's own read state in the channel, ANDed with the channel type's `read_events`. */
   readEvents?: Partial<ChannelConfig['readEvents']>;
   /** Threaded replies, ANDed with the channel type's `replies`. */
   replies?: Partial<ChannelConfig['replies']>;

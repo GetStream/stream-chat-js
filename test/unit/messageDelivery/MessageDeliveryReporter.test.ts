@@ -6,6 +6,7 @@ import { generateThreadResponse } from '../test-utils/generateThreadResponse';
 import {
   type APIError,
   Channel,
+  type ChannelOwnCapability,
   type CustomMarkReadRequestFn,
   Event,
   formatMessage,
@@ -583,7 +584,7 @@ describe('MessageDeliveryReporter', () => {
       expect(markReadSpy).not.toHaveBeenCalled();
     });
 
-    it('lets a custom markReadRequest handler take over', async () => {
+    it('calls no custom markReadRequest handler and still resets the local count', async () => {
       enableLocalUnreadCount();
       const markReadLocallySpy = vi.spyOn(localChannel, 'markReadLocally');
       const handler = vi.fn(async () => ({ event: {} }) as any);
@@ -591,10 +592,146 @@ describe('MessageDeliveryReporter', () => {
         requestHandlers: { markReadRequest: handler },
       });
 
-      await localChannel.markReadViaReporter();
+      await expect(localChannel.markReadViaReporter()).resolves.toBeNull();
 
-      expect(handler).toHaveBeenCalled();
-      expect(markReadLocallySpy).not.toHaveBeenCalled();
+      expect(handler).not.toHaveBeenCalled();
+      expect(markReadLocallySpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('user without the mark-read capability (e.g. a non-member)', () => {
+    let nonMemberChannel: Channel;
+
+    beforeEach(() => {
+      client.channelServerConfigs[`${channelType}:nonMember`] = {
+        created_at: '',
+        delivery_events: true,
+        read_events: true,
+        reminders: false,
+        updated_at: '',
+      };
+      nonMemberChannel = client.channelManager.ensure({
+        type: channelType,
+        id: 'nonMember',
+      });
+      nonMemberChannel.initialized = true;
+      // The server grants `read-events` to everyone in a channel type with read events on, and
+      // `mark-read` only to active members.
+      nonMemberChannel.data = {
+        ...nonMemberChannel.data,
+        own_capabilities: ['read-events'],
+      };
+    });
+
+    it('sends no channel request', async () => {
+      const markReadSpy = vi
+        .spyOn(nonMemberChannel, 'markRead')
+        .mockResolvedValue({} as any);
+
+      expect(nonMemberChannel.readEventsEnabled).toBe(true);
+      await expect(nonMemberChannel.markReadViaReporter()).resolves.toBeNull();
+
+      expect(markReadSpy).not.toHaveBeenCalled();
+    });
+
+    it('sends no thread request', async () => {
+      const markReadSpy = vi
+        .spyOn(nonMemberChannel, 'markRead')
+        .mockResolvedValue({} as any);
+      const thread = new Thread({
+        client,
+        threadData: generateThreadResponse(
+          { type: channelType, id: 'nonMember', cid: nonMemberChannel.cid },
+          mkMsg('parent', 1000),
+        ),
+      });
+
+      await expect(client.messageDeliveryReporter.markRead(thread)).resolves.toBeNull();
+
+      expect(markReadSpy).not.toHaveBeenCalled();
+    });
+
+    it('calls no custom markReadRequest handler for the channel', async () => {
+      const handler = vi.fn(async () => ({ event: {} }) as any);
+      nonMemberChannel.configState.partialNext({
+        requestHandlers: { markReadRequest: handler },
+      });
+
+      await expect(nonMemberChannel.markReadViaReporter()).resolves.toBeNull();
+
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('calls no custom markReadRequest handler for a thread', async () => {
+      const handler = vi.fn(async () => ({ event: {} }) as any);
+      const thread = new Thread({
+        client,
+        threadData: generateThreadResponse(
+          { type: channelType, id: 'nonMember', cid: nonMemberChannel.cid },
+          mkMsg('parent', 1000),
+        ),
+      });
+      thread.configState.partialNext({ requestHandlers: { markReadRequest: handler } });
+
+      await expect(client.messageDeliveryReporter.markRead(thread)).resolves.toBeNull();
+
+      expect(handler).not.toHaveBeenCalled();
+    });
+
+    it('calls the custom markReadRequest handler once the user has mark-read', async () => {
+      nonMemberChannel.data = {
+        ...nonMemberChannel.data,
+        own_capabilities: ['read-events', 'mark-read' as ChannelOwnCapability],
+      };
+      const response = { event: {} } as any;
+      const handler = vi.fn(async () => response);
+      nonMemberChannel.configState.partialNext({
+        requestHandlers: { markReadRequest: handler },
+      });
+
+      await expect(nonMemberChannel.markReadViaReporter()).resolves.toBe(response);
+
+      expect(handler).toHaveBeenCalledWith({ channel: nonMemberChannel, options: {} });
+    });
+
+    it('marks read once the user has mark-read', async () => {
+      nonMemberChannel.data = {
+        ...nonMemberChannel.data,
+        // `mark-read` is not in the generated `ChannelOwnCapability` union yet.
+        own_capabilities: ['read-events', 'mark-read' as ChannelOwnCapability],
+      };
+      const response = { event: {} } as any;
+      const markReadSpy = vi
+        .spyOn(nonMemberChannel, 'markRead')
+        .mockResolvedValue(response);
+
+      await expect(nonMemberChannel.markReadViaReporter()).resolves.toBe(response);
+
+      expect(markReadSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('marks a thread read once the user has mark-read', async () => {
+      nonMemberChannel.data = {
+        ...nonMemberChannel.data,
+        own_capabilities: ['read-events', 'mark-read' as ChannelOwnCapability],
+      };
+      const response = { event: {} } as any;
+      const markReadSpy = vi
+        .spyOn(nonMemberChannel, 'markRead')
+        .mockResolvedValue(response);
+      const thread = new Thread({
+        client,
+        threadData: generateThreadResponse(
+          { type: channelType, id: 'nonMember', cid: nonMemberChannel.cid },
+          mkMsg('parent', 1000),
+        ),
+      });
+
+      await expect(client.messageDeliveryReporter.markRead(thread)).resolves.toBe(
+        response,
+      );
+
+      expect(markReadSpy).toHaveBeenCalledWith({ thread_id: thread.id });
     });
   });
 
@@ -1091,8 +1228,9 @@ describe('MessageDeliveryReporter', () => {
     });
   });
 
-  // The server answers mark-read and mark-delivered from a user with no active membership in the
-  // channel with a 200 that stores nothing, so no request goes out for them.
+  // The server answers mark-delivered from a user with no active membership in the channel with a
+  // 200 that stores nothing, so no delivery report goes out for them. Mark-read follows the
+  // `mark-read` capability instead, which the server grants only to active members.
   describe('user without an active membership', () => {
     const makeThread = () =>
       new Thread({
@@ -1105,6 +1243,11 @@ describe('MessageDeliveryReporter', () => {
 
     const spyOnMarkRead = () =>
       vi.spyOn(channel, 'markRead').mockResolvedValue({} as any);
+
+    // What the server sends a user without `mark-read`: `read-events` only.
+    const withoutMarkRead = () => {
+      channel.data = { ...channel.data, own_capabilities: ['read-events'] };
+    };
 
     const ensureMemberOrNot = (id: string, isMember: boolean) => {
       client.channelServerConfigs[`${channelType}:${id}`] = {
@@ -1124,11 +1267,12 @@ describe('MessageDeliveryReporter', () => {
       return ensured;
     };
 
-    describe('sends no read request', () => {
+    describe('sends no read request without the mark-read capability', () => {
       it('for an anonymous user', async () => {
         // What `client.connectAnonymousUser()` sets up: an anonymous user has no membership.
         await client.tokenManager.setTokenOrProvider('', { anon: true, id: 'me' });
         channel.state.membership = {} as ChannelMemberResponse;
+        withoutMarkRead();
         const markReadSpy = spyOnMarkRead();
 
         expect(client.anonymous).toBe(true);
@@ -1140,6 +1284,7 @@ describe('MessageDeliveryReporter', () => {
 
       it('for a signed-in user who is not a member', async () => {
         channel.state.membership = {} as ChannelMemberResponse;
+        withoutMarkRead();
         const markReadSpy = spyOnMarkRead();
 
         expect(client.anonymous).toBe(false);
@@ -1155,21 +1300,8 @@ describe('MessageDeliveryReporter', () => {
           user: ownUser,
           user_id: ownUser.id,
         } as ChannelMemberResponse;
+        withoutMarkRead();
         const markReadSpy = spyOnMarkRead();
-
-        await expect(channel.markReadViaReporter()).resolves.toBeNull();
-
-        expect(markReadSpy).not.toHaveBeenCalled();
-      });
-
-      it('once member.removed removes the user', async () => {
-        const markReadSpy = spyOnMarkRead();
-        client.dispatchEvent({
-          cid: channel.cid,
-          member: { user: ownUser, user_id: ownUser.id },
-          type: 'member.removed',
-          user: otherUser,
-        } as any);
 
         await expect(channel.markReadViaReporter()).resolves.toBeNull();
 
@@ -1178,6 +1310,7 @@ describe('MessageDeliveryReporter', () => {
 
       it('for a thread of a channel the user is not a member of', async () => {
         channel.state.membership = {} as ChannelMemberResponse;
+        withoutMarkRead();
         const markReadSpy = spyOnMarkRead();
 
         await expect(
@@ -1189,6 +1322,7 @@ describe('MessageDeliveryReporter', () => {
 
       it('from the throttled mark-read', async () => {
         channel.state.membership = {} as ChannelMemberResponse;
+        withoutMarkRead();
         const markReadSpy = spyOnMarkRead();
 
         client.messageDeliveryReporter.throttledMarkRead(channel);
@@ -1199,6 +1333,7 @@ describe('MessageDeliveryReporter', () => {
 
       it('through a registered markReadRequest handler', async () => {
         channel.state.membership = {} as ChannelMemberResponse;
+        withoutMarkRead();
         const handler = vi.fn(async () => ({ event: {} }) as any);
         channel.configState.partialNext({
           requestHandlers: { markReadRequest: handler },
@@ -1207,46 +1342,6 @@ describe('MessageDeliveryReporter', () => {
         await expect(channel.markReadViaReporter()).resolves.toBeNull();
 
         expect(handler).not.toHaveBeenCalled();
-      });
-    });
-
-    describe('still sends the read request', () => {
-      it('for a pending invite, which the server counts as a member', async () => {
-        channel.state.membership = {
-          invited: true,
-          user: ownUser,
-          user_id: ownUser.id,
-        } as ChannelMemberResponse;
-        const markReadSpy = spyOnMarkRead();
-
-        await channel.markReadViaReporter();
-
-        expect(markReadSpy).toHaveBeenCalledTimes(1);
-      });
-
-      it('once member.added adds the user', async () => {
-        channel.state.membership = {} as ChannelMemberResponse;
-        const markReadSpy = spyOnMarkRead();
-        client.dispatchEvent({
-          cid: channel.cid,
-          member: { user: ownUser, user_id: ownUser.id },
-          type: 'member.added',
-          user: otherUser,
-        } as any);
-
-        await channel.markReadViaReporter();
-
-        expect(markReadSpy).toHaveBeenCalledTimes(1);
-      });
-
-      it('in a channel not initialized yet, whose membership may not be loaded', async () => {
-        channel.initialized = false;
-        channel.state.membership = {} as ChannelMemberResponse;
-        const markReadSpy = spyOnMarkRead();
-
-        await channel.markReadViaReporter();
-
-        expect(markReadSpy).toHaveBeenCalledTimes(1);
       });
     });
 
@@ -1313,12 +1408,20 @@ describe('MessageDeliveryReporter', () => {
     });
 
     it('counts a membership that carries only user_id as a member', async () => {
-      channel.state.membership = { user_id: ownUser.id } as ChannelMemberResponse;
-      const markReadSpy = spyOnMarkRead();
+      const markDeliveredSpy = vi
+        .spyOn(client, 'markDelivered')
+        .mockResolvedValue({} as any);
+      const userIdOnlyChannel = ensureMemberOrNot('userIdOnly', false);
+      userIdOnlyChannel.state.membership = {
+        user_id: ownUser.id,
+      } as ChannelMemberResponse;
 
-      await channel.markReadViaReporter();
+      client.syncDeliveredCandidates([userIdOnlyChannel]);
+      await vi.advanceTimersByTimeAsync(1100);
 
-      expect(markReadSpy).toHaveBeenCalledTimes(1);
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: userIdOnlyChannel.cid, id: 'userIdOnly-m1' }],
+      });
     });
 
     it('sends no mark-delivered request for an anonymous user', async () => {

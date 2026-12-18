@@ -676,17 +676,18 @@ const CHANNEL_FIELDS: Record<keyof ChannelDeclarativeConfig, ConfigNode> = {
     kind: 'group',
   },
   readEvents: {
-    description: 'Read receipts for the channel.',
+    description:
+      "The user's own read state in the channel: counting unread messages and marking the channel read or unread.",
     fields: {
       enabled: {
         description:
-          'Allows counting unread messages and marking the channel read or unread. The server must also allow it per channel type (`read_events`), and a server "no" wins. Without the own `read-events` capability read events stay off.',
+          "Turns the user's own read state on or off: counting unread messages and marking the channel read or unread. The server must also allow it per channel type (`read_events`), and a server \"no\" wins. `channel.markReadEnabled` says whether the user has own read state: it is true when this setting (after the server's restriction) is true and the user has the `read-events` and `mark-read` capabilities. Anonymous users and non-members lack `mark-read`. Doesn't stop `message.read` events from other members, so read receipts still show.",
         kind: 'value',
         type: 'boolean',
       },
       localUnreadCountEnabled: {
         description:
-          'Counts unread messages client-side while read events are off (`channel.readEventsEnabled` is false), reset by `channel.markReadLocally()` instead of a request. Has no effect while read events are on. Not subject to server authority.',
+          'Counts unread messages client-side while the user has no own read state (`channel.markReadEnabled` is false), reset by `channel.markReadLocally()` instead of a request. Has no effect while `channel.markReadEnabled` is true. Not subject to server authority.',
         kind: 'value',
         type: 'boolean',
       },

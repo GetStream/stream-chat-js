@@ -1,6 +1,7 @@
 import { ChannelState, ChannelWatchStatus } from './channel_state';
 import type { ChannelStateData } from './channel_state';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
+import { withCancellation } from './utils/concurrency';
 import { CooldownTimer } from './CooldownTimer';
 import { queueOrRun } from './offline-support/queueableOperations';
 import { MessageComposer } from './messageComposer';
@@ -137,6 +138,10 @@ export type {
   OperationResponse,
 } from './messageOperations/types';
 
+/**
+ * Replaces the mark-read request for a channel. Not called while {@link Channel.markReadEnabled} is
+ * false.
+ */
 export type CustomMarkReadRequestFn = (params: {
   channel: Channel;
   options?: MarkReadRequest;
@@ -161,14 +166,13 @@ export type ChannelConfig = {
    */
   typingEvents: { enabled: boolean };
   /**
-   * Read receipts. `enabled` is ANDed with the channel type's `read_events`. Together with the own
-   * `read-events` capability it decides {@link Channel.readEventsEnabled}, which gates counting
-   * unread messages, {@link Channel.markRead} and {@link Channel.markUnread}. Defaults to `true`.
+   * The user's own read state: unread counting, {@link Channel.markRead} and
+   * {@link Channel.markUnread}. `enabled` is ANDed with the channel type's `read_events` and, with
+   * the own capabilities, decides {@link Channel.markReadEnabled}. Defaults to `true`.
    *
-   * `localUnreadCountEnabled` applies only while read events are off
-   * ({@link Channel.readEventsEnabled} is false): the channel keeps counting unread messages and
-   * {@link Channel.markReadLocally} resets the count, sending nothing to the server. The server does
-   * not restrict it. Defaults to `false`.
+   * `localUnreadCountEnabled` applies while {@link Channel.markReadEnabled} is false: the channel
+   * keeps counting unread messages and {@link Channel.markReadLocally} resets the count, sending
+   * nothing to the server. The server does not restrict it. Defaults to `false`.
    */
   readEvents: { enabled: boolean; localUnreadCountEnabled: boolean };
   /** Threaded replies. Defaults to enabled. ANDed with the channel type's `replies`. */
@@ -1382,13 +1386,24 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Whether read events are on. `config.readEvents.enabled` (the channel type's `read_events` and
-   * the client configuration) and the own `read-events` capability allow them. Unread messages are
-   * counted and marked read only while it is true, unless `readEvents.localUnreadCountEnabled` keeps
-   * a local count.
+   * Whether read events are on: `config.readEvents.enabled` and the own `read-events` capability.
+   * Everyone in a channel type with read events has `read-events`, so this doesn't mean the user
+   * has own read state; {@link Channel.markReadEnabled} does.
    */
   get readEventsEnabled(): boolean {
     return this.config.readEvents.enabled && channelHasReadEvents(this);
+  }
+
+  /**
+   * Whether the user has own read state here: {@link Channel.readEventsEnabled} and the own
+   * `mark-read` capability, which only active members get. True while capabilities aren't loaded.
+   * Gates {@link Channel.markRead}, {@link Channel.markUnread} and unread counting; while it is
+   * false, `readEvents.localUnreadCountEnabled` keeps a local count.
+   */
+  get markReadEnabled(): boolean {
+    // `mark-read` is not in the generated `ChannelOwnCapability` union yet.
+    const ownCapabilities: string[] | undefined = this.data?.own_capabilities;
+    return this.readEventsEnabled && (ownCapabilities?.includes('mark-read') ?? true);
   }
 
   get scheduledMessagesEnabled(): boolean {
@@ -1396,9 +1411,10 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Marks read through `MessageDeliveryReporter`: uses the `markReadRequest` handler if set, marks
-   * read locally when read events are off and `localUnreadCountEnabled` is set, and drops the
-   * delivery candidate when a request went out. `markRead()` does none of this.
+   * Marks read through `MessageDeliveryReporter`: uses the `markReadRequest` handler if set and
+   * drops the delivery candidate when a request went out. While {@link Channel.markReadEnabled} is
+   * false it sends nothing and, with `localUnreadCountEnabled`, marks read locally. `markRead()`
+   * does none of this.
    *
    * @param data - Mark read options. Defaults to `{}`.
    * @returns The server response, or `null` when no request went out.
@@ -1414,14 +1430,14 @@ export class Channel extends ChannelApi {
    *   `requestOptions` carries per-request options such as an abort `signal` and is never
    *   serialized into the request.
    * @returns The server response.
-   * @throws If the channel is not initialized or read events are disabled.
+   * @throws If the channel is not initialized or {@link Channel.markReadEnabled} is false.
    */
   override async markRead(...args: Parameters<ChannelApi['markRead']>) {
     this._checkInitialized();
 
-    if (!this.readEventsEnabled) {
+    if (!this.markReadEnabled) {
       throw new Error(
-        "Read events are disabled by the channel type's `read_events` setting, by `channel.readEvents.enabled` in your configuration, or because the user lacks the `read-events` capability",
+        "The user has no read state in this channel: read events are disabled by the channel type's `read_events` setting or by `channel.readEvents.enabled` in your configuration, or the user lacks the `read-events` or `mark-read` capability (anonymous users and non-members lack `mark-read`)",
       );
     }
 
@@ -1617,14 +1633,14 @@ export class Channel extends ChannelApi {
    *   `requestOptions` carries per-request options such as an abort `signal` and is never
    *   serialized into the request.
    * @returns The server response.
-   * @throws If the channel is not initialized or read events are disabled.
+   * @throws If the channel is not initialized or {@link Channel.markReadEnabled} is false.
    */
   override async markUnread(...args: Parameters<ChannelApi['markUnread']>) {
     this._checkInitialized();
 
-    if (!this.readEventsEnabled) {
+    if (!this.markReadEnabled) {
       throw new Error(
-        "Read events are disabled by the channel type's `read_events` setting, by `channel.readEvents.enabled` in your configuration, or because the user lacks the `read-events` capability",
+        "The user has no read state in this channel: read events are disabled by the channel type's `read_events` setting or by `channel.readEvents.enabled` in your configuration, or the user lacks the `read-events` or `mark-read` capability (anonymous users and non-members lack `mark-read`)",
       );
     }
 
@@ -1632,10 +1648,11 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Resets the unread count without a backend call, for channels with read events off
-   * ({@link Channel.readEventsEnabled}, e.g. livestreams) that set `readEvents.localUnreadCountEnabled`. Dispatches the client-only
-   * `message.read_locally` event, handled like `message.read` minus the delivery-report sync. With
-   * offline support the reset is persisted.
+   * Resets the unread count without a backend call, for channels without own read state
+   * ({@link Channel.markReadEnabled} is false, e.g. livestreams) that set
+   * `readEvents.localUnreadCountEnabled`. Dispatches the client-only `message.read_locally` event,
+   * handled like `message.read` minus the delivery-report sync. With offline support the reset is
+   * persisted.
    *
    * The event's `last_read_message_id` is the newest server-confirmed message, whatever its type,
    * of the interval holding the channel's newest messages
@@ -1906,8 +1923,8 @@ export class Channel extends ChannelApi {
     if (message.user?.id && this.getClient().userMuteStatus(message.user.id))
       return false;
 
-    // Not counted when read events are disabled, unless `readEvents.localUnreadCountEnabled` is set.
-    if (!this.config.readEvents.localUnreadCountEnabled && !this.readEventsEnabled) {
+    // Not counted without own read state, unless `readEvents.localUnreadCountEnabled` is set.
+    if (!this.config.readEvents.localUnreadCountEnabled && !this.markReadEnabled) {
       return false;
     }
 
@@ -3131,39 +3148,18 @@ export class Channel extends ChannelApi {
         break;
       }
       case 'member.added':
-      case 'member.updated': {
-        const memberCopy: ChannelMemberResponse = {
-          ...event.member,
-        };
-
-        if (memberCopy.pinned_at === null) {
-          delete memberCopy.pinned_at;
-        }
-
-        if (memberCopy.archived_at === null) {
-          delete memberCopy.archived_at;
-        }
-
-        if (memberCopy?.user) {
-          channelState.members = {
-            ...channelState.members,
-            [memberCopy.user.id]: memberCopy,
-          };
-          channel.getClient().state.updateUserReference(memberCopy.user, channel.cid);
-        }
-
-        const currentUserId = this.getClient().userId;
-        if (
-          typeof currentUserId === 'string' &&
-          typeof memberCopy?.user?.id === 'string' &&
-          memberCopy.user.id === currentUserId
-        ) {
-          channelState.membership = memberCopy;
-          // The payload's `notifications_muted` can predate a mute change, or be missing.
-          this._syncMuteStatus({ fromServer: true });
+      case 'member.updated':
+        this._applyMemberResponse(event.member);
+        break;
+      // Sent only to the affected user, also while not watching. A `member.*` event for the same
+      // change causes no second query: the membership no longer differs.
+      case 'notification.added_to_channel':
+      case 'notification.invite_accepted':
+      case 'notification.invite_rejected':
+        if (event.member?.user?.id === this.getClient().userId) {
+          this._applyMemberResponse(event.member);
         }
         break;
-      }
       case 'member.removed': {
         // The spec documents `event.user` as the user who removed the member, so the removed
         // user is read from `event.member` first.
@@ -3384,6 +3380,88 @@ export class Channel extends ChannelApi {
         `Channel ${this.cid} hasn't been initialized yet. Make sure to call .watch() and wait for it to resolve`,
       );
     }
+  }
+
+  /**
+   * Applies a member to `state.members`, and the current user's to `state.membership`. Refreshes
+   * the own capabilities when the user's role, channel role, invite state, ban or deletion changed.
+   */
+  private _applyMemberResponse(member: ChannelMemberResponse) {
+    const channelState = this.state;
+    const memberCopy: ChannelMemberResponse = { ...member };
+
+    if (memberCopy.pinned_at === null) {
+      delete memberCopy.pinned_at;
+    }
+
+    if (memberCopy.archived_at === null) {
+      delete memberCopy.archived_at;
+    }
+
+    if (memberCopy?.user) {
+      channelState.members = {
+        ...channelState.members,
+        [memberCopy.user.id]: memberCopy,
+      };
+      this.getClient().state.updateUserReference(memberCopy.user, this.cid);
+    }
+
+    const currentUserId = this.getClient().userId;
+    if (
+      typeof currentUserId === 'string' &&
+      typeof memberCopy?.user?.id === 'string' &&
+      memberCopy.user.id === currentUserId
+    ) {
+      const capabilityFields = (membership?: ChannelMemberResponse) => [
+        membership?.user?.id ?? membership?.user_id,
+        membership?.channel_role,
+        membership?.role,
+        membership?.invited,
+        membership?.invite_accepted_at,
+        membership?.invite_rejected_at,
+        membership?.banned,
+        membership?.deleted_at,
+      ];
+      const capabilitiesMayChange = !isEqual(
+        capabilityFields(channelState.membership),
+        capabilityFields(memberCopy),
+      );
+      channelState.membership = memberCopy;
+      // The payload's `notifications_muted` can predate a mute change, or be missing.
+      this._syncMuteStatus({ fromServer: true });
+      if (capabilitiesMayChange) this.refreshOwnCapabilities();
+    }
+  }
+
+  /**
+   * Queries the own capabilities and membership again after the current user's membership changed,
+   * since membership events don't carry capabilities. Applies only `own_capabilities` and
+   * `membership`, outside the tracked channel queries. The newest call wins (`withCancellation`).
+   * Skipped before the channel is initialized and after disposal; a failed query is logged.
+   */
+  private refreshOwnCapabilities() {
+    runDetached(
+      withCancellation(
+        `stream-chat/own-capabilities/${this.getClient().userId}/${this.cid}`,
+        async (signal) => {
+          if (!this.initialized || this.pendingDisposal) return;
+          const { channel, membership } = await this.getOrCreate({
+            presence: false,
+            state: false,
+            watch: false,
+          });
+          if (signal.aborted || this.pendingDisposal) return;
+          if (channel?.own_capabilities) {
+            this.data = { ...this.data, own_capabilities: channel.own_capabilities };
+          }
+          if (membership) {
+            this.state.membership = membership;
+            this._syncMuteStatus({ fromServer: true });
+          }
+        },
+      ),
+      { context: 'refreshOwnCapabilities' },
+    );
   }
 
   /**
