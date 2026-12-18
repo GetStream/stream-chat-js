@@ -554,7 +554,8 @@ describe('UnifiedSearch', () => {
     it.each([
       ['a 429', apiError(9, 429), true],
       ['backend_timeout', undefined, true],
-      ['a 500', apiError(-1, 500), false],
+      ['a 500', apiError(-1, 500), true],
+      ['internal_error', undefined, false],
       ['unsupported', undefined, false],
     ])(
       'keeps the loaded rows when a load-more fails (%s)',
@@ -684,7 +685,7 @@ describe('UnifiedSearch', () => {
       });
     });
 
-    it('treats an unknown section code as final', async () => {
+    it('treats an unknown section code as a final failure', async () => {
       const unifiedSearch = new UnifiedSearch(client);
       const controller = controllerFor(unifiedSearch);
       searchAll.mockResolvedValue(
@@ -700,20 +701,22 @@ describe('UnifiedSearch', () => {
       await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
 
       expect(unifiedSearch.messages.hasNext).toBe(false);
-      expect(getSearchSourceStatus(controller, unifiedSearch.messages)).toEqual({
-        status: 'unavailable',
+      expect(getSearchSourceStatus(controller, unifiedSearch.messages)).toMatchObject({
+        status: 'failed',
+        retryable: false,
       });
     });
 
     it.each([
-      ['a 503', apiError(132, 503), true],
-      ['a 429', apiError(9, 429), true],
-      ['offline', new AxiosError('Network Error', AxiosError.ERR_NETWORK), true],
-      ['a 500', apiError(-1, 500), false],
-      ['a 403', apiError(17, 403), false],
+      ['a 503', apiError(undefined, 503)],
+      ['a 429', apiError(9, 429)],
+      ['offline', new AxiosError('Network Error', AxiosError.ERR_NETWORK)],
+      ['a 500', apiError(-1, 500)],
+      ['a 400', apiError(4, 400)],
+      ['a 403', apiError(17, 403)],
     ])(
-      'gives a request error (%s) to every section, as it came',
-      async (_, error, retryable) => {
+      'gives a request error (%s) to every section, as it came, with Try again',
+      async (_, error) => {
         const unifiedSearch = new UnifiedSearch(client);
         const controller = controllerFor(unifiedSearch);
         searchAll.mockRejectedValue(error);
@@ -723,15 +726,42 @@ describe('UnifiedSearch', () => {
 
         for (const source of [unifiedSearch.channels, unifiedSearch.messages]) {
           expect(source.lastQueryError).toBe(error);
-          expect(source.hasNext).toBe(retryable);
+          expect(source.hasNext).toBe(true);
         }
         expect(getSearchStatus(controller)).toEqual({
           status: 'failed',
           error,
-          retryable,
+          retryable: true,
         });
       },
     );
+
+    it('shows every section internal_error as failed, without Try again', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      const controller = controllerFor(unifiedSearch);
+      const internalError = { error: { code: 'internal_error', message: 'boom' } };
+      searchAll.mockResolvedValue(
+        response({
+          channels: internalError,
+          messages: internalError,
+        } as unknown as Answer),
+      );
+
+      controller.search('ali');
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      for (const source of [unifiedSearch.channels, unifiedSearch.messages]) {
+        expect(source.hasNext).toBe(false);
+        expect(getSearchSourceStatus(controller, source)).toMatchObject({
+          status: 'failed',
+          retryable: false,
+        });
+      }
+      expect(getSearchStatus(controller)).toMatchObject({
+        status: 'failed',
+        retryable: false,
+      });
+    });
 
     it('keeps the current user in people, in the server order (D4)', async () => {
       const unifiedSearch = new UnifiedSearch(client);
@@ -1047,11 +1077,11 @@ describe('UnifiedSearch', () => {
       ],
       ['an OfflineError', new OfflineError('offline', { type: 'connection:lost' }), true],
       ['HTTP 429', apiError(9, 429), true],
-      ['HTTP 503', apiError(132, 503), true],
-      ['HTTP 500', apiError(-1, 500), false],
-      ['HTTP 400', apiError(4, 400), false],
-      ['HTTP 403', apiError(17, 403), false],
-      ['a plain error', new Error('boom'), false],
+      ['HTTP 503', apiError(undefined, 503), true],
+      ['HTTP 500', apiError(-1, 500), true],
+      ['HTTP 400', apiError(4, 400), true],
+      ['HTTP 403', apiError(17, 403), true],
+      ['a plain error', new Error('boom'), true],
     ])('%s: %s', (_, error, expected) => {
       const { channels, messages, users } = new UnifiedSearch(client);
       for (const section of [channels, messages, users]) {

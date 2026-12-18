@@ -42,13 +42,12 @@ class TestSearchSource extends BaseSearchSource<Item> {
   }
 }
 
-/** A section as W3 builds it: section codes decide, and a 500 is final. */
+/** A section as UnifiedSearch builds it: section codes decide, and a whole-request failure retries. */
 class SectionSource extends TestSearchSource {
   isRetryableError(error: Error) {
-    if (error instanceof UnifiedSearchError) {
-      return RETRYABLE_SECTION_CODES.includes(error.code);
-    }
-    return super.isRetryableError(error) && (error as StreamAPIError).status !== 500;
+    return error instanceof UnifiedSearchError
+      ? RETRYABLE_SECTION_CODES.includes(error.code)
+      : true;
   }
 }
 
@@ -242,42 +241,11 @@ describe('getSearchSourceStatus', () => {
   });
 
   describe('unavailable: a final error that says the source cannot be searched', () => {
-    it.each(['unsupported', 'internal_error', 'some_new_code'])(
-      'for a section code %s',
-      (code) => {
-        const source = sourceIn(new SectionSource(), {
-          lastQueryError: new UnifiedSearchError(code),
-        });
-        expect(sourceStatus(source)).toEqual({ status: 'unavailable' });
-      },
-    );
-
-    it('for HTTP 403', () => {
-      const source = sourceIn(new TestSearchSource(), {
-        lastQueryError: apiError(17, 403),
+    it('for the section code unsupported', () => {
+      const source = sourceIn(new SectionSource(), {
+        lastQueryError: new UnifiedSearchError('unsupported'),
       });
       expect(sourceStatus(source)).toEqual({ status: 'unavailable' });
-    });
-
-    it('for HTTP 403 read from the response', () => {
-      const error = Object.assign(new Error('forbidden'), {
-        code: 17,
-        response: { status: 403 },
-      });
-      const source = sourceIn(new TestSearchSource(), { lastQueryError: error });
-      expect(sourceStatus(source)).toEqual({ status: 'unavailable' });
-    });
-
-    it('not for a 403 the source retries', () => {
-      const source = sourceIn(new TestSearchSource(), {
-        lastQueryError: apiError(17, 403),
-      });
-      source.isRetryableError = () => true;
-      expect(sourceStatus(source)).toEqual({
-        status: 'failed',
-        error: source.lastQueryError,
-        retryable: true,
-      });
     });
   });
 
@@ -287,6 +255,19 @@ describe('getSearchSourceStatus', () => {
       const source = sourceIn(new SectionSource(), { lastQueryError: error });
       expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: true });
     });
+
+    it.each(['internal_error', 'some_new_code'])(
+      'final for a section code %s',
+      (code) => {
+        const error = new UnifiedSearchError(code);
+        const source = sourceIn(new SectionSource(), { lastQueryError: error });
+        expect(sourceStatus(source)).toEqual({
+          status: 'failed',
+          error,
+          retryable: false,
+        });
+      },
+    );
 
     it('retryable offline', () => {
       const error = new AxiosError('Network Error', AxiosError.ERR_NETWORK);
@@ -300,10 +281,19 @@ describe('getSearchSourceStatus', () => {
       expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
     });
 
-    it("final for a section's 500", () => {
-      const error = apiError(-1, 500);
-      const source = sourceIn(new SectionSource(), { lastQueryError: error });
+    it('final for a 403 in a source with the base rule', () => {
+      const error = apiError(17, 403);
+      const source = sourceIn(new TestSearchSource(), { lastQueryError: error });
       expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
+    });
+
+    it.each([
+      ['400', apiError(4, 400)],
+      ['403', apiError(17, 403)],
+      ['500', apiError(-1, 500)],
+    ])('retryable for a whole-request %s in a section', (_, error) => {
+      const source = sourceIn(new SectionSource(), { lastQueryError: error });
+      expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: true });
     });
 
     it('takes retryable from the base rule for an interface-only source', () => {
@@ -413,7 +403,7 @@ describe('getSearchStatus', () => {
 
   describe('failed', () => {
     it('when every source failed, retryable when any is, with that error', () => {
-      const final = apiError(4, 400);
+      const final = new UnifiedSearchError('internal_error');
       const retryable = new UnifiedSearchError('backend_timeout');
       const controller = controllerFor([
         failedWith('a', final),
@@ -427,22 +417,28 @@ describe('getSearchStatus', () => {
       });
     });
 
-    it('when every source is failed or unavailable, with the first error if none retries', () => {
-      const unsupported = new UnifiedSearchError('unsupported');
-      const final = apiError(4, 400);
-      const controller = controllerFor([
-        failedWith('a', unsupported),
-        failedWith('b', final),
-      ]);
-      expect(getSearchStatus(controller)).toEqual({
+    it("when the sources that are not unavailable all failed, with a failed one's error", () => {
+      const final = new UnifiedSearchError('internal_error');
+      const timeout = new UnifiedSearchError('backend_timeout');
+      expect(
+        getSearchStatus(controllerFor([unavailable('a'), failedWith('b', final)])),
+      ).toEqual({
         status: 'failed',
-        error: unsupported,
+        error: final,
         retryable: false,
       });
+      expect(
+        getSearchStatus(controllerFor([unavailable('a'), failedWith('b', timeout)])),
+      ).toEqual({ status: 'failed', error: timeout, retryable: true });
     });
   });
 
   describe('no_results', () => {
+    it('when every source is unavailable', () => {
+      const controller = controllerFor([unavailable('a'), unavailable('b'), idle('c')]);
+      expect(getSearchStatus(controller)).toEqual({ status: 'no_results' });
+    });
+
     it('when every source is empty or unavailable', () => {
       const controller = controllerFor([empty('a'), unavailable('b'), idle('c')]);
       expect(getSearchStatus(controller)).toEqual({ status: 'no_results' });
@@ -484,18 +480,11 @@ describe('getSearchStatus', () => {
       });
     });
 
-    it('every section 403: failed, without Try again', () => {
-      const forbidden = apiError(17, 403);
-      const sections = ['users', 'channels', 'messages'].map((type) =>
-        failedWith(type, forbidden),
-      );
+    it('every section unsupported: no results, since no retry or new text fixes it', () => {
+      const sections = ['users', 'channels', 'messages'].map(unavailable);
       const controller = controllerFor(sections);
 
-      expect(getSearchStatus(controller)).toEqual({
-        status: 'failed',
-        error: forbidden,
-        retryable: false,
-      });
+      expect(getSearchStatus(controller)).toEqual({ status: 'no_results' });
       sections.forEach((section) =>
         expect(getSearchSourceStatus(controller, section)).toEqual({
           status: 'unavailable',
@@ -503,11 +492,36 @@ describe('getSearchStatus', () => {
       );
     });
 
-    it('every section 403 and a custom source with results: only the custom source shows', () => {
-      const forbidden = apiError(17, 403);
+    it('every section internal_error: failed, without Try again', () => {
       const sections = ['users', 'channels', 'messages'].map((type) =>
-        failedWith(type, forbidden),
+        failedWith(type, new UnifiedSearchError('internal_error')),
       );
+      const controller = controllerFor(sections);
+
+      expect(getSearchStatus(controller)).toMatchObject({
+        status: 'failed',
+        retryable: false,
+      });
+      sections.forEach((section) =>
+        expect(getSearchSourceStatus(controller, section)).toMatchObject({
+          status: 'failed',
+          retryable: false,
+        }),
+      );
+    });
+
+    it('one section internal_error next to sections with results: the sections show', () => {
+      const failed = failedWith('users', new UnifiedSearchError('internal_error'));
+      const controller = controllerFor([
+        failed,
+        results('channels'),
+        results('messages'),
+      ]);
+      expect(getSearchStatus(controller)).toEqual({ status: 'sections' });
+    });
+
+    it('every section unsupported and a custom source with results: only the custom source shows', () => {
+      const sections = ['users', 'channels', 'messages'].map(unavailable);
       const custom = sourceIn(new TestSearchSource('products'), { items: items(2) });
       const controller = controllerFor([...sections, custom]);
 

@@ -1,4 +1,3 @@
-import { isTransportFailure } from '../../errors';
 import type {
   ChannelResponse,
   ChannelStateResponseFields,
@@ -10,7 +9,6 @@ import {
   type DebounceOptions,
   type SearchQueryOptions,
 } from '../BaseSearchSource';
-import { getHttpStatus } from '../searchStatus';
 import type { QueryReturnValue } from '../types';
 import type { UnifiedSearch } from './UnifiedSearch';
 import {
@@ -22,9 +20,6 @@ export type UnifiedSearchSectionType = 'channels' | 'messages' | 'users';
 
 /** The server refuses a longer query (after trimming, in code points). */
 const MAX_QUERY_LENGTH = 80;
-
-/** HTTP statuses of a whole-request failure that a new query can fix: rate limit, overload. */
-const RETRYABLE_HTTP_STATUSES = new Set([429, 503]);
 
 /** Rows on a first page when the request sends no `limit`. */
 const SERVER_DEFAULT_PAGE_SIZE = 10;
@@ -85,19 +80,17 @@ abstract class UnifiedSearchSource<T> extends BaseSearchSource<T> {
   }
 
   /**
-   * Retryable: a section's `backend_timeout`, `backend_unavailable` or `not_returned`, offline or a
-   * network failure, HTTP 429 and 503. Everything else is final, HTTP 500 included: the server
-   * answers 500 only when no section can succeed on retry.
+   * A section's own failure is retryable for `backend_timeout`, `backend_unavailable` and
+   * `not_returned`, and final for any other code. A failure of the whole request (any HTTP status,
+   * offline, a network failure) is retryable: the server reports what a section can't do inside a
+   * 200 answer, so a failed request says nothing about the search itself.
    *
    * @param error - The error a query failed with.
    */
   isRetryableError(error: Error) {
-    if (error instanceof UnifiedSearchError) {
-      return RETRYABLE_UNIFIED_SEARCH_ERROR_CODES.has(error.code);
-    }
-    if (isTransportFailure(error)) return true;
-    const status = getHttpStatus(error);
-    return typeof status === 'number' && RETRYABLE_HTTP_STATUSES.has(status);
+    return error instanceof UnifiedSearchError
+      ? RETRYABLE_UNIFIED_SEARCH_ERROR_CODES.has(error.code)
+      : true;
   }
 
   /** What identifies an item, for dropping repeats. */
