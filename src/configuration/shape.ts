@@ -668,7 +668,7 @@ const CHANNEL_FIELDS: Record<keyof ChannelDeclarativeConfig, ConfigNode> = {
     fields: {
       enabled: {
         description:
-          'Reports message delivery. The server must also allow it per channel type (`delivery_events`), and a server "no" wins.',
+          "Reports message delivery to the server. The server must also allow it per channel type (`delivery_events`), and a server \"no\" wins. `channel.markDeliveredEnabled` says whether the channel reports delivery: it is true when this setting (after the server's restriction) is true and the user has the `mark-delivered` capability, or the capabilities aren't loaded yet. Anonymous users and non-members lack `mark-delivered`. Doesn't stop `message.delivered` events from other members, so delivery receipts still show.",
         kind: 'value',
         type: 'boolean',
       },

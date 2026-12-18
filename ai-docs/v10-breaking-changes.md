@@ -2441,7 +2441,7 @@ Poll data types and `PollResponse` renaming: [poll types](#poll-types). State ti
 **Kind:** type-shape · **Impact:** low
 
 - **v9:** `AnnounceDeliveryOptions = Omit<MarkDeliveredOptions, 'latest_delivered_messages'>` (included `user`, `user_id`); delivery reporting gated on `channel.getConfig()?.delivery_events`; requests via `client.markChannelsDelivered`.
-- **v10:** `Omit<MarkDeliveredRequest, 'latest_delivered_messages'>` (no `user` / `user_id`); gated on `channel.config.deliveryEvents.enabled`; requests via generated `client.markDelivered` (empty batches are still skipped by `announceDelivery`). Buffer, batch size and back-off constants are now `config` fields. Protected `markDeliveredRequestPromise` is `Promise<void> | null` (subclasses only).
+- **v10:** `Omit<MarkDeliveredRequest, 'latest_delivered_messages'>` (no `user` / `user_id`); gated on `channel.markDeliveredEnabled` (`channel.config.deliveryEvents.enabled` and the own `mark-delivered` capability, which anonymous users and non-members lack); requests via generated `client.markDelivered` (empty batches are still skipped by `announceDelivery`). Buffer, batch size and back-off constants are now `config` fields. Protected `markDeliveredRequestPromise` is `Promise<void> | null` (subclasses only).
 - **Migrate:** drop `user` / `user_id`.
 - **Source:** `src/messageDelivery/MessageDeliveryReporter.ts:23-56,165-168,326-380` (v10); `src/messageDelivery/MessageDeliveryReporter.ts:15-30,71-74,263` (v9)
 

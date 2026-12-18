@@ -96,6 +96,7 @@ export const mockChannelQueryResponse = {
 			'freeze-channel',
 			'join-channel',
 			'leave-channel',
+			'mark-delivered',
 			'mark-read',
 			'mute-channel',
 			'read-events',

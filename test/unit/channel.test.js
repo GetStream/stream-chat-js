@@ -71,7 +71,7 @@ describe('Channel count unread', function () {
 		});
 		channel.initialized = true;
 		channel.lastRead = () => lastRead;
-		channel.data.own_capabilities = ['read-events', 'mark-read'];
+		channel.data.own_capabilities = ['mark-delivered', 'mark-read', 'read-events'];
 
 		ignoredMessages = [
 			generateMsg({ date: '2018-01-01T00:00:00', mentioned_users: [user] }),
@@ -1464,7 +1464,7 @@ describe('Channel _handleChannelEvent', function () {
 		client.user = { id: user.id };
 		client.userMuteStatus = (targetId) => targetId.startsWith('mute');
 		channel = client.channelManager.ensure({ type: 'messaging', id: 'id' });
-		channel.data.own_capabilities = ['read-events', 'mark-read'];
+		channel.data.own_capabilities = ['mark-delivered', 'mark-read', 'read-events'];
 		channel.initialized = true;
 	});
 
@@ -3819,8 +3819,6 @@ describe('Channel _handleChannelEvent', function () {
 		let messageDeliveredEvent;
 
 		beforeEach(() => {
-			// Delivery is reported only in a channel the user is a member of.
-			channel.state.membership = { user, user_id: user.id };
 			initialCountUnread = 100;
 			initialReadState = {
 				last_read: msToNs(1500),
@@ -9582,7 +9580,7 @@ describe('Channel soft unread', () => {
 		client.user = { id: user.id };
 		client.userMuteStatus = (targetId) => targetId.startsWith('mute');
 		channel = client.channelManager.ensure({ type: 'messaging', id: 'soft-unread' });
-		channel.data.own_capabilities = ['read-events', 'mark-read'];
+		channel.data.own_capabilities = ['mark-delivered', 'mark-read', 'read-events'];
 		channel.initialized = true;
 	});
 

@@ -161,11 +161,6 @@ export class MessageDeliveryReporter {
     return !this.markDeliveredRequestInFlight && this.hasDeliveryCandidates;
   }
 
-  private static hasPermissionToReportDeliveryFor(collection: Channel | Thread) {
-    if (isChannel(collection)) return collection.config.deliveryEvents.enabled;
-    if (isThread(collection)) return collection.channel.config.deliveryEvents.enabled;
-  }
-
   private increaseBackOff() {
     if (this.requestRetryCount >= this.config.retryCountLimitForTimeoutIncrease) return;
     this.requestRetryCount = this.requestRetryCount + 1;
@@ -258,24 +253,9 @@ export class MessageDeliveryReporter {
 
   // Candidates found while a request is in flight wait in the next buffer.
   private trackDeliveredCandidate(collection: Channel | Thread) {
-    if (!MessageDeliveryReporter.hasPermissionToReportDeliveryFor(collection)) return;
-    /**
-     * Whether the server stores delivery state for the user in the channel: only for a member who
-     * hasn't rejected the invite. Anyone else, an anonymous user included, gets a 200 that stores
-     * nothing, so every new message would send another report. Before the channel is initialized,
-     * including a channel restored from the offline database, the membership may not be loaded yet,
-     * so reports go out.
-     */
-    const serverStoresDelivery = (channel: Channel) => {
-      if (!channel.initialized) return true;
-      const { membership } = channel.state;
-      return (
-        !!(membership?.user?.id ?? membership?.user_id) &&
-        membership.invite_rejected_at == null
-      );
-    };
-    // A candidate buffered while the user was a member is dropped too.
-    if (!serverStoresDelivery(isThread(collection) ? collection.channel : collection)) {
+    const channel = isThread(collection) ? collection.channel : collection;
+    // A candidate buffered while reports were on is dropped too.
+    if (!channel.markDeliveredEnabled) {
       this.removeCandidateFor(collection);
       return;
     }
@@ -298,8 +278,8 @@ export class MessageDeliveryReporter {
   /**
    * Records each collection's latest undelivered message and schedules a report if none is
    * pending. For WS handling (`message.new`) and for ingesting channel query results. Nothing is
-   * tracked in a channel the user is not a member of, or rejected the invite to, as the server keeps
-   * no delivery state for them there.
+   * tracked while the user's privacy settings turn delivery receipts off, nor in a channel whose
+   * `markDeliveredEnabled` is false.
    *
    * @param collections - The channels or threads whose candidates should be synced.
    */

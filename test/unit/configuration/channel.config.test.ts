@@ -697,6 +697,36 @@ describe("the 'channel' configuration key", () => {
       });
     });
 
+    describe('mark-delivered capability', () => {
+      // The server grants `mark-delivered` only to members, invitees included. It is not in the
+      // generated `ChannelOwnCapability` union yet.
+      const withCapabilities = (
+        ownCapabilities: string[] | undefined,
+        deliveryEvents = true,
+      ) => {
+        const channel = withServerConfig({ delivery_events: deliveryEvents });
+        channel.data = { ...channel.data, own_capabilities: ownCapabilities } as never;
+        return channel;
+      };
+
+      it.each([
+        { expected: true, ownCapabilities: ['delivery-events', 'mark-delivered'] },
+        { expected: false, ownCapabilities: ['delivery-events'] },
+        { expected: true, ownCapabilities: undefined },
+      ])(
+        'markDeliveredEnabled is $expected for own capabilities $ownCapabilities',
+        ({ expected, ownCapabilities }) => {
+          expect(withCapabilities(ownCapabilities).markDeliveredEnabled).toBe(expected);
+        },
+      );
+
+      it('is false with mark-delivered while the channel type has delivery events off', () => {
+        const channel = withCapabilities(['mark-delivered'], false);
+
+        expect(channel.markDeliveredEnabled).toBe(false);
+      });
+    });
+
     it('leaves the sibling group alone when only one is registered', () => {
       // `mergeSlice: 'deep'` — naming one nested group must not drop the other.
       client.config.set({ channel: { typingEvents: { enabled: false } } });

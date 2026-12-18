@@ -182,7 +182,10 @@ export type ChannelConfig = {
    */
   userMessageReminders: { enabled: boolean };
   scheduledMessages: { enabled: boolean };
-  /** Delivery receipts. Defaults to enabled. ANDed with the channel type's `delivery_events`. */
+  /**
+   * Delivery reports. Defaults to enabled. ANDed with the channel type's `delivery_events` and,
+   * with the own capabilities, decides {@link Channel.markDeliveredEnabled}.
+   */
   deliveryEvents: { enabled: boolean };
   /**
    * The slash commands the channel type offers. Server-owned: the integrator cannot set it. Whether a
@@ -1404,6 +1407,21 @@ export class Channel extends ChannelApi {
     // `mark-read` is not in the generated `ChannelOwnCapability` union yet.
     const ownCapabilities: string[] | undefined = this.data?.own_capabilities;
     return this.readEventsEnabled && (ownCapabilities?.includes('mark-read') ?? true);
+  }
+
+  /**
+   * Whether the channel reports message delivery: `config.deliveryEvents.enabled` and the own
+   * `mark-delivered` capability, which only members get (pending and rejected invitees included).
+   * True while capabilities aren't loaded. Gates `MessageDeliveryReporter`'s reports, which the
+   * user's `privacy_settings.delivery_receipts` can also turn off.
+   */
+  get markDeliveredEnabled(): boolean {
+    // `mark-delivered` is not in the generated `ChannelOwnCapability` union yet.
+    const ownCapabilities: string[] | undefined = this.data?.own_capabilities;
+    return (
+      this.config.deliveryEvents.enabled &&
+      (ownCapabilities?.includes('mark-delivered') ?? true)
+    );
   }
 
   get scheduledMessagesEnabled(): boolean {

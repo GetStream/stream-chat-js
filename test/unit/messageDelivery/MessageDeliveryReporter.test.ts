@@ -50,16 +50,6 @@ const setLatest = (channel: Channel, msgs: ReturnType<typeof mkMsg>[]) => {
   }
 };
 
-// An initialized channel the user is a member of, as a channel query leaves it: the response
-// carries the user's membership.
-const initializeAsMember = (target: Channel) => {
-  target.initialized = true;
-  target.state.membership = {
-    user: ownUser,
-    user_id: ownUser.id,
-  } as ChannelMemberResponse;
-};
-
 describe('MessageDeliveryReporter', () => {
   let client: StreamChat;
   let channel: Channel;
@@ -72,7 +62,7 @@ describe('MessageDeliveryReporter', () => {
     (client as any).user.privacy_settings = { delivery_receipts: { enabled: undefined } };
 
     channel = client.channelManager.ensure({ type: channelType, id: channelId });
-    initializeAsMember(channel);
+    channel.initialized = true;
     client.channelServerConfigs[channel.cid] = {
       created_at: '',
       delivery_events: true,
@@ -198,7 +188,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: i.toString(),
       });
-      initializeAsMember(channel);
+      channel.initialized = true;
       setLatest(channel, [mkMsg('m1', '2025-01-01T10:00:00Z')]);
       (channel.state as any).read['me'] = {
         last_read: convertDateToTimestamp(new Date('2025-01-01T09:00:00Z')),
@@ -308,7 +298,7 @@ describe('MessageDeliveryReporter', () => {
       client,
       threadData: generateThreadResponse(channelResponse, parent),
     });
-    initializeAsMember(thread.channel);
+    thread.channel.initialized = true;
     // Grant delivery permission so we exercise the thread branch of
     // `getNextDeliveryReportCandidate`, not the earlier permission gate.
     client.channelServerConfigs[thread.channel.cid] = {
@@ -401,12 +391,12 @@ describe('MessageDeliveryReporter', () => {
       .mockResolvedValueOnce({ ok: true } as any); // second request
 
     const ch1 = client.channelManager.ensure({ type: 'messaging', id: 'ch1' });
-    initializeAsMember(ch1);
+    ch1.initialized = true;
     (ch1.state as any).read['me'] = { last_read: convertDateToTimestamp(new Date(0)) };
     setLatest(ch1, [mkMsg('m1', 1000)]);
 
     const ch2 = client.channelManager.ensure({ type: 'messaging', id: 'ch2' });
-    initializeAsMember(ch2);
+    ch2.initialized = true;
 
     client.channelServerConfigs[ch1.cid] = {
       created_at: '',
@@ -537,7 +527,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: 'noReadEvents',
       });
-      initializeAsMember(localChannel);
+      localChannel.initialized = true;
     });
 
     it('clears the unread count without a request when unread is counted locally', async () => {
@@ -798,7 +788,7 @@ describe('MessageDeliveryReporter', () => {
         type: channelType,
         id: (i + startId).toString(),
       });
-      initializeAsMember(channel);
+      channel.initialized = true;
       setLatest(channel, [mkMsg('m1', '2025-01-01T10:00:00Z')]);
       (channel.state as any).read['me'] = {
         last_read: convertDateToTimestamp(new Date('2025-01-01T09:00:00Z')),
@@ -1228,9 +1218,8 @@ describe('MessageDeliveryReporter', () => {
     });
   });
 
-  // The server answers mark-delivered from a user with no active membership in the channel with a
-  // 200 that stores nothing, so no delivery report goes out for them. Mark-read follows the
-  // `mark-read` capability instead, which the server grants only to active members.
+  // Anonymous users and non-members get neither `mark-read` nor `mark-delivered`, and the server
+  // stores nothing for their requests. The reporter follows these capabilities, not the membership.
   describe('user without an active membership', () => {
     const makeThread = () =>
       new Thread({
@@ -1249,7 +1238,17 @@ describe('MessageDeliveryReporter', () => {
       channel.data = { ...channel.data, own_capabilities: ['read-events'] };
     };
 
-    const ensureMemberOrNot = (id: string, isMember: boolean) => {
+    // `mark-delivered` is not in the generated `ChannelOwnCapability` union yet.
+    const WITH_MARK_DELIVERED = [
+      'delivery-events',
+      'mark-delivered' as ChannelOwnCapability,
+    ];
+    const WITHOUT_MARK_DELIVERED: ChannelOwnCapability[] = ['delivery-events'];
+
+    const ensureWithCapabilities = (
+      id: string,
+      ownCapabilities: ChannelOwnCapability[] | undefined,
+    ) => {
       client.channelServerConfigs[`${channelType}:${id}`] = {
         created_at: '',
         delivery_events: true,
@@ -1258,8 +1257,8 @@ describe('MessageDeliveryReporter', () => {
         updated_at: '',
       };
       const ensured = client.channelManager.ensure({ type: channelType, id });
-      if (isMember) initializeAsMember(ensured);
-      else ensured.initialized = true;
+      ensured.initialized = true;
+      ensured.data = { ...ensured.data, own_capabilities: ownCapabilities };
       (ensured.state as any).read['me'] = {
         last_read: convertDateToTimestamp(new Date(0)),
       };
@@ -1345,12 +1344,15 @@ describe('MessageDeliveryReporter', () => {
       });
     });
 
-    it('reports delivery only for the channels the user is a member of', async () => {
+    it('reports delivery only for the channels the user has mark-delivered in', async () => {
       const markDeliveredSpy = vi
         .spyOn(client, 'markDelivered')
         .mockResolvedValue({} as any);
-      const memberChannel = ensureMemberOrNot('member', true);
-      const nonMemberChannel = ensureMemberOrNot('nonMember', false);
+      const memberChannel = ensureWithCapabilities('member', WITH_MARK_DELIVERED);
+      const nonMemberChannel = ensureWithCapabilities(
+        'nonMember',
+        WITHOUT_MARK_DELIVERED,
+      );
 
       client.syncDeliveredCandidates([memberChannel, nonMemberChannel]);
       await vi.advanceTimersByTimeAsync(1100);
@@ -1361,43 +1363,48 @@ describe('MessageDeliveryReporter', () => {
       });
     });
 
-    it('reports no delivery for a user who rejected the invite', async () => {
+    it('reports delivery with mark-delivered whatever the membership says', async () => {
       const markDeliveredSpy = vi
         .spyOn(client, 'markDelivered')
         .mockResolvedValue({} as any);
-      const rejectedChannel = ensureMemberOrNot('rejected', true);
+      const rejectedChannel = ensureWithCapabilities('rejected', WITH_MARK_DELIVERED);
       rejectedChannel.state.membership = {
-        ...rejectedChannel.state.membership,
         invite_rejected_at: convertDateToTimestamp(new Date(500)),
         invited: true,
-      };
+        user: ownUser,
+        user_id: ownUser.id,
+      } as ChannelMemberResponse;
 
       client.syncDeliveredCandidates([rejectedChannel]);
       await vi.advanceTimersByTimeAsync(1100);
 
-      expect(markDeliveredSpy).not.toHaveBeenCalled();
+      expect(markDeliveredSpy).toHaveBeenCalledWith({
+        latest_delivered_messages: [{ cid: rejectedChannel.cid, id: 'rejected-m1' }],
+      });
     });
 
-    it('drops a buffered delivery candidate once the user is no longer a member', async () => {
+    it('drops a buffered delivery candidate once the user loses mark-delivered', async () => {
       const markDeliveredSpy = vi
         .spyOn(client, 'markDelivered')
         .mockResolvedValue({} as any);
-      const leftChannel = ensureMemberOrNot('left', true);
+      const leftChannel = ensureWithCapabilities('left', WITH_MARK_DELIVERED);
       client.syncDeliveredCandidates([leftChannel]);
 
-      leftChannel.state.membership = {} as ChannelMemberResponse;
+      leftChannel.data = {
+        ...leftChannel.data,
+        own_capabilities: WITHOUT_MARK_DELIVERED,
+      };
       client.syncDeliveredCandidates([leftChannel]);
       await vi.advanceTimersByTimeAsync(1100);
 
       expect(markDeliveredSpy).not.toHaveBeenCalled();
     });
 
-    it('still reports delivery for a channel not initialized yet', async () => {
+    it('still reports delivery while the own capabilities are not loaded', async () => {
       const markDeliveredSpy = vi
         .spyOn(client, 'markDelivered')
         .mockResolvedValue({} as any);
-      const pendingChannel = ensureMemberOrNot('pending', false);
-      pendingChannel.initialized = false;
+      const pendingChannel = ensureWithCapabilities('pending', undefined);
 
       client.syncDeliveredCandidates([pendingChannel]);
       await vi.advanceTimersByTimeAsync(1100);
@@ -1407,26 +1414,10 @@ describe('MessageDeliveryReporter', () => {
       });
     });
 
-    it('counts a membership that carries only user_id as a member', async () => {
-      const markDeliveredSpy = vi
-        .spyOn(client, 'markDelivered')
-        .mockResolvedValue({} as any);
-      const userIdOnlyChannel = ensureMemberOrNot('userIdOnly', false);
-      userIdOnlyChannel.state.membership = {
-        user_id: ownUser.id,
-      } as ChannelMemberResponse;
-
-      client.syncDeliveredCandidates([userIdOnlyChannel]);
-      await vi.advanceTimersByTimeAsync(1100);
-
-      expect(markDeliveredSpy).toHaveBeenCalledWith({
-        latest_delivered_messages: [{ cid: userIdOnlyChannel.cid, id: 'userIdOnly-m1' }],
-      });
-    });
-
     it('sends no mark-delivered request for an anonymous user', async () => {
       await client.tokenManager.setTokenOrProvider('', { anon: true, id: 'me' });
       channel.state.membership = {} as ChannelMemberResponse;
+      channel.data = { ...channel.data, own_capabilities: WITHOUT_MARK_DELIVERED };
       const markDeliveredSpy = vi
         .spyOn(client, 'markDelivered')
         .mockResolvedValue({} as any);
@@ -1491,7 +1482,7 @@ describe('MessageDeliveryReporter', () => {
         updated_at: '',
       };
       const ensured = client.channelManager.ensure({ type: channelType, id });
-      initializeAsMember(ensured);
+      ensured.initialized = true;
       return ensured;
     };
 

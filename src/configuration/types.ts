@@ -96,7 +96,7 @@ export type ChannelDeclarativeConfig = {
   /** Message reminders, ANDed with the channel type's `user_message_reminders`. */
   userMessageReminders?: Partial<ChannelConfig['userMessageReminders']>;
   scheduledMessages?: Partial<ChannelConfig['scheduledMessages']>;
-  /** Delivery receipts, ANDed with the channel type's `delivery_events`. */
+  /** Delivery reports, ANDed with the channel type's `delivery_events`. */
   deliveryEvents?: Partial<ChannelConfig['deliveryEvents']>;
   // `commands` and `mark_types` are absent: the server owns the lists.
 };
