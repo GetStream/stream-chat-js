@@ -20,7 +20,7 @@ The public API, as the SDK uses it, is fine. Tooling and agent skills that need 
 
 - Node version is pinned in `.nvmrc` (use `nvm use`). `engines.node` requires `>=22.18.0` — the release that unflagged type stripping, which the `.mts` build scripts need. Node 22.12 is a different milestone (`require(esm)`) and is **not** enough to run them.
 - Package manager is **Yarn 4 (Berry)**, version pinned via `packageManager` in `package.json` and `yarnPath` in `.yarnrc.yml` (binary committed under `.yarn/releases/`). Any globally installed `yarn` launcher delegates to it. No Corepack setup needed.
-- `.yarnrc.yml` enables hardening: `enableHardenedMode: true`, `enableScripts: false`, `npmMinimalAgeGate: 3d`. Lifecycle scripts are blocked by default — only packages allowlisted in `package.json#dependenciesMeta` (currently `esbuild`, `husky`) may run install scripts. If a new dep needs lifecycle scripts, add it to `dependenciesMeta` rather than relaxing the global setting.
+- `.yarnrc.yml` enables hardening: `enableHardenedMode: true`, `enableScripts: false`, `npmMinimalAgeGate: 3d`. Lifecycle scripts are blocked by default — only packages allowlisted in `package.json#dependenciesMeta` (currently `husky`) may run install scripts. If a new dep needs lifecycle scripts, add it to `dependenciesMeta` rather than relaxing the global setting.
 - Clean installs (CI and local sanity checks): `yarn install --immutable`.
 
 ## Commands
@@ -39,7 +39,7 @@ The public API, as the SDK uses it, is fine. Tooling and agent skills that need 
 | Coverage                                | `yarn test-coverage`                     |
 | Regenerate `src/gen` (needs `../chat`)  | `yarn generate-client`                   |
 
-Single test runs use Vitest's CLI directly: `yarn test-unit path/to/file.test.ts`, or filter by name with `yarn test-unit -t 'partial test name'`. Unit tests live in `test/unit/**/*.test.[jt]s` (see `vite.config.ts`). Vitest is the only test runner — the live-API `test/typescript/` harness (`yarn test-types`) was removed with the server-side surface, since every endpoint it drove needed an API secret.
+Single test runs use Vitest's CLI directly: `yarn test-unit path/to/file.test.ts`, or filter by name with `yarn test-unit -t 'partial test name'`. Unit tests live in `test/unit/**/*.test.[jt]s` (see `vite.config.mts`). Vitest is the only test runner — the live-API `test/typescript/` harness (`yarn test-types`) was removed with the server-side surface, since every endpoint it drove needed an API secret.
 
 `STREAM_LOCAL_TEST_RUN=1` (or `STREAM_LOCAL_TEST_HOST=…`) makes the client point at a local backend; useful when running tests against a local Stream server. See `src/client.ts` constructor.
 
@@ -48,14 +48,14 @@ Single test runs use Vitest's CLI directly: `yarn test-unit path/to/file.test.ts
 `yarn build` runs two things concurrently:
 
 1. `tsc` — emits **declarations only** (`emitDeclarationOnly: true`) to `dist/types`. `rootDir` is `src/`.
-2. `scripts/bundle.mts` (esbuild) — produces bundles for the **single entry point**, `index` (the
+2. `scripts/bundle.mts` (Vite library mode) — produces bundles for the **single entry point**, `index` (the
    root): `dist/cjs/index.node.js` (Node CJS, externalizes deps + Node builtins),
    `dist/cjs/index.browser.js` (browser CJS), `dist/esm/index.mjs` (browser ESM).
 
-   After building, `assertBundleBoundaries` reads esbuild's `metafile` and fails the build if an entry
+   Before writing, `assertBundleBoundaries` checks Rolldown's output chunks and fails the build if an entry
    reached something it must not. Nothing is forbidden today — the translation layer that used to sit
    behind `stream-chat/i18n` now ships as **`@stream-io/i18n`** — but adding a new entry point without
-   declaring its boundary in `ENTRY_BOUNDARIES` is still an error, which is the point of keeping it.
+   declaring its boundary in `entryBoundaries` is still an error, which is the point of keeping it.
 
 When both finish, `yarn build` runs `types:dist`: the compile-time assertions in `test/types/` checked
 against the built `dist/types`, resolved through `package.json#exports` exactly as a consumer would.
@@ -63,9 +63,9 @@ It is what fails a build whose published types lost the `DateConstructor` guard
 (`src/gen/models/timestamp-guard.ts`, which reaches consumers only through the type-only re-export in
 `src/index.ts`). The same files run against `src/` as `types:tests`, part of `yarn types`.
 
-`package.json#exports` routes consumers to the right bundle by condition: `node` → node-cjs, `browser`/`react-native` → browser-cjs (require) or esm (import), default → esm. The `react-native` + `require` branch must stay pointed at CJS — React Native's Jest runs CJS with `customConditions: ["react-native"]` and does not transform `node_modules`, so an `.mjs` there is a syntax error across every RN suite that touches the module. `typesVersions` mirrors the subpaths for consumers still on `moduleResolution: "node"`. There is **no `package.json#browser` field** — it used to zero Node-only deps (`crypto`, `https`, `jsonwebtoken`, `ws`, `zlib`) for browser/RN builds, but the SDK no longer imports any of them (`src/index.ts` is platform-agnostic: global `WebSocket`, global `FormData`, global `atob`). `scripts/bundle.mts` keeps a `browserIgnoreModules` hook, currently an empty array, for the day that changes. Prefer a platform global or a browser-safe dep over reintroducing a Node-only one.
+`package.json#exports` routes consumers to the right bundle by condition: `node` → node-cjs, `browser`/`react-native` → browser-cjs (require) or esm (import), default → esm. The `react-native` + `require` branch must stay pointed at CJS — React Native's Jest runs CJS with `customConditions: ["react-native"]` and does not transform `node_modules`, so an `.mjs` there is a syntax error across every RN suite that touches the module. `typesVersions` mirrors the subpaths for consumers still on `moduleResolution: "node"`. There is **no `package.json#browser` field** — it used to zero Node-only deps (`crypto`, `https`, `jsonwebtoken`, `ws`, `zlib`) for browser/RN builds, but the SDK no longer imports any of them (`src/index.ts` is platform-agnostic: global `WebSocket`, global `FormData`, global `atob`). Prefer a platform global or a browser-safe dep over reintroducing a Node-only one.
 
-esbuild `define` injects two compile-time constants: `process.env.PKG_VERSION` (read from `package.json`) and `process.env.CLIENT_BUNDLE` (one of `node-cjs`, `browser-cjs`, `browser-esm`). They are read in one place, `readInjectedVersion()` / `readInjectedClientBundle()` in `src/version.ts`, which `StreamChat.getUserAgent()` (the bundle-aware UA string) and the root `version` export (the parsed version, for feature detection between packages) both go through. Each spells the exact `process.env.X` expression, since `define` replaces nothing else, inside a `try`, so an unbundled `src/` import in a browser (no `process`) still loads; a `typeof process` guard would compile the browser bundles to the fallback. `assertDefinesReplaced` in `scripts/bundle.mts` fails the build when a define name survives in a bundle (a destructure, `globalThis.process`, a computed key) and prints the line. **`tsc`-only code paths do not get this substitution** — these env vars only resolve in the esbuild bundles, so don't gate runtime logic on them in code that callers might import directly via `src/`. `version` is the deliberate exception: outside a bundle it is `0.0.0-development`, documented as "unknown", not "old".
+Vite `define` injects two compile-time constants: `process.env.PKG_VERSION` (read from `package.json`) and `process.env.CLIENT_BUNDLE` (one of `node-cjs`, `browser-cjs`, `browser-esm`). They are read in one place, `readInjectedVersion()` / `readInjectedClientBundle()` in `src/version.ts`, which `StreamChat.getUserAgent()` (the bundle-aware UA string) and the root `version` export (the parsed version, for feature detection between packages) both go through. Each spells the exact `process.env.X` expression, since `define` replaces nothing else, inside a `try`, so an unbundled `src/` import in a browser (no `process`) still loads; a `typeof process` guard would compile the browser bundles to the fallback. `assertDefinesReplaced` in `scripts/bundle.mts` fails the build when a define name survives in a bundle (a destructure, `globalThis.process`, a computed key) and prints the line. **`tsc`-only code paths do not get this substitution** — these env vars only resolve in the SDK bundles, so don't gate runtime logic on them in code that callers might import directly via `src/`. `version` is the deliberate exception: outside a bundle it is `0.0.0-development`, documented as "unknown", not "old".
 
 `postinstall` installs husky hooks; `prepare` runs `yarn run build` (so consumers installing from a git ref get a built package).
 
@@ -217,7 +217,7 @@ The consumer-facing delta is `ai-docs/v10-breaking-changes.md#notifications`; th
 - Use the in-repo `mergeWith` (`src/utils/mergeWith/`) for deep merges (config merging in composer/notifications etc.). Don't pull in lodash.
 - Conventional Commits are enforced via commitlint on `commit-msg`. Releases are automated via semantic-release (`.releaserc.json`) from commit messages — **never bump the version manually**. The release config additionally promotes `chore(deps)` and `refactor` to **patch** releases (not no-op).
 - The Vitest config sets `restoreMocks: true` to restore Jest/Vitest-3-style spy behavior under Vitest 4 (each `vi.spyOn` resets between tests). Don't rely on accumulated spy state across tests.
-- `dangerouslyIgnoreUnhandledErrors: true` is set in `vite.config.ts` — assertions on rejected promises must be explicit; don't rely on unhandled-rejection failure.
+- `dangerouslyIgnoreUnhandledErrors: true` is set in `vite.config.mts` — assertions on rejected promises must be explicit; don't rely on unhandled-rejection failure.
 
 ## Tests
 

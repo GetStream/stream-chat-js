@@ -49,7 +49,7 @@ Root configs:
 - .releaserc.json
 - eslint.config.mjs
 - tsconfig.json
-- vite.config.ts
+- vite.config.mts
 
 Respect any repo-specific rules. Do not suppress rules broadly; justify and scope exceptions.
 
