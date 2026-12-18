@@ -3819,6 +3819,8 @@ describe('Channel _handleChannelEvent', function () {
 		let messageDeliveredEvent;
 
 		beforeEach(() => {
+			// Delivery is reported only in a channel the user is a member of.
+			channel.state.membership = { user, user_id: user.id };
 			initialCountUnread = 100;
 			initialReadState = {
 				last_read: msToNs(1500),
