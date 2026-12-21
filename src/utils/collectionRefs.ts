@@ -6,7 +6,8 @@ import type { LocalMessage, MessageResponse } from '../types';
  * - `not-found`: the collection does not exist, was deleted, or is owned by a user.
  * - `pending`: the reference was added on this device and the server has not answered yet.
  * - `unavailable`: the server could not look the collections up for this copy, or the request that
- *   added the reference failed; a later read or a retry can resolve it.
+ *   added the reference failed; a later read or a retry can resolve it. A scheduled message is never
+ *   resolved, so each of its references reads as `unavailable` until the message is sent.
  */
 export type MessageCollectionState = 'resolved' | 'not-found' | 'pending' | 'unavailable';
 
@@ -29,6 +30,9 @@ type MessageWithCollections = Pick<
  * The server resolves every reference of a copy it sends, so a reference with no entry was added
  * by a send or edit on this device, or comes from a copy whose lookup failed, which carries no
  * `collections` at all. The reference is pending while that request is in flight.
+ *
+ * Scheduled messages carry no `collections`, so their references read as `unavailable`. Show them
+ * as unresolved rather than as an error, since no retry resolves them before the message is sent.
  */
 export const getMessageCollections = (
   message: MessageWithCollections | null | undefined,

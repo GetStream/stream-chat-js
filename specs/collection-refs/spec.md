@@ -69,7 +69,8 @@ This is the Feeds collections feature, made available to Chat messages.
    is kept; removing its last reference deletes the draft.
 2. A scheduled message keeps its references, and editing it starts from them. The server does not return
    resolved data for scheduled messages, so a scheduled message shows its references without data until it
-   is sent.
+   is sent. Its references read as unavailable; the UI shows them as unresolved, not as an error, since no
+   retry resolves them before the message is sent.
 
 ### Reading and display
 
