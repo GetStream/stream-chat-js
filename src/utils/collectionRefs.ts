@@ -14,7 +14,7 @@ export type MessageCollection = {
   /** The reference as the message carries it, `name:id`. */
   ref: string;
   state: MessageCollectionState;
-  /** Present when `state` is `resolved` or `not-found`. */
+  /** Present when the server returned an entry for the reference, whatever its `status`. */
   collection?: EnrichedCollectionResponse;
 };
 

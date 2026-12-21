@@ -200,6 +200,35 @@ describe('MessageComposer collection references', () => {
 
     expect(messageComposer.collectionRefs).toEqual([]);
   });
+  it('moves the references with the rest of the composition on transferTo', () => {
+    const { client, messageComposer: source } = setup();
+    const target = client.channelManager.ensure({
+      id: 'other-channel-id',
+      type: 'messaging',
+    }).messageComposer;
+    target.setCollectionRefs(['restaurants:noma']);
+    source.textComposer.setText('Movie night');
+    source.setCollectionRefs(['movies:dune']);
+
+    source.transferTo(target);
+
+    expect(target.textComposer.text).toBe('Movie night');
+    expect(target.collectionRefs).toEqual(['movies:dune']);
+    expect(source.collectionRefs).toEqual([]);
+  });
+
+  it('clears the target references when the transferred composition has none', () => {
+    const { client, messageComposer: source } = setup();
+    const target = client.channelManager.ensure({
+      id: 'other-channel-id',
+      type: 'messaging',
+    }).messageComposer;
+    target.setCollectionRefs(['restaurants:noma']);
+
+    source.transferTo(target);
+
+    expect(target.collectionRefs).toEqual([]);
+  });
 });
 
 describe('scheduled message collection references', () => {

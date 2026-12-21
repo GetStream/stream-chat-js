@@ -763,8 +763,14 @@ export class MessageComposer extends WithSubscriptions {
     target.locationComposer.takeOver(this.locationComposer);
     target.pollComposer.takeOver(this.pollComposer);
     target.customDataManager.takeOver(this.customDataManager);
-    const { pollId, quotedMessage, showReplyInChannel } = this.state.getLatestValue();
-    target.state.partialNext({ pollId, quotedMessage, showReplyInChannel });
+    const { collectionRefs, pollId, quotedMessage, showReplyInChannel } =
+      this.state.getLatestValue();
+    target.state.partialNext({
+      collectionRefs,
+      pollId,
+      quotedMessage,
+      showReplyInChannel,
+    });
     this.clear();
   };
 
@@ -1065,11 +1071,13 @@ export class MessageComposer extends WithSubscriptions {
     this.state.partialNext({ collectionRefs: [...new Set(collectionRefs)] });
   };
 
+  /** Adds a collection reference (`name:id`) at the end; does nothing when it is already there. */
   addCollectionRef = (collectionRef: string) => {
     if (this.collectionRefs.includes(collectionRef)) return;
     this.setCollectionRefs([...this.collectionRefs, collectionRef]);
   };
 
+  /** Removes a collection reference (`name:id`); does nothing when it is not there. */
   removeCollectionRef = (collectionRef: string) => {
     if (!this.collectionRefs.includes(collectionRef)) return;
     this.setCollectionRefs(this.collectionRefs.filter((ref) => ref !== collectionRef));
