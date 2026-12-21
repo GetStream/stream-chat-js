@@ -1,5 +1,5 @@
 import type { DeleteMessageOptions, LocalMessage, MessageResponse } from '../types';
-import { isAlreadyExistsError, parseError } from '../errors';
+import { isAlreadyExistsError, isMessageWindowExpiredError, parseError } from '../errors';
 import { formatMessage } from '../utils';
 import { nowNs } from '../utils/time';
 import type { QueueableType } from '../offline-support';
@@ -57,8 +57,9 @@ const PENDING_WHEN_QUEUED: Record<OperationKind, readonly QueueableType[]> = {
  * to do with the answer or the failure.
  *
  * - send / retry: `sending`, then `failed` on failure, with a `failed` write-ahead to the offline DB.
- * - update: applied and persisted, never reverted (that would destroy the user's text). A definitive
- *   rejection marks the message `failed` and keeps the edit; a queued failure is pending, not failed.
+ * - update: applied and persisted. A definitive rejection marks the message `failed` and keeps the
+ *   edit; a queued failure is pending, not failed. A rejection because the edit window has passed
+ *   restores the previous copy instead, since no retry can succeed.
  * - delete: marked `deleted` (removed for a hard delete), reverted on a definitive rejection.
  */
 export class MessageOperationStatePolicy {
@@ -254,12 +255,16 @@ export class MessageOperationStatePolicy {
       (await this.ctx.isQueued(messageId, pendingTaskTypes));
 
     if (kind === 'delete') {
-      if (!queued) this.revertDelete({ messageId, optimistic, options });
+      if (!queued) this.revert({ messageId, optimistic, options });
       return false;
     }
 
     if (kind === 'update') {
       if (queued) return false;
+      if (isMessageWindowExpiredError(parsed)) {
+        this.revert({ messageId, optimistic });
+        return false;
+      }
       // The edit is kept and the failure recorded on it; `MessageOperations.retry` replays it as an
       // edit.
       const failed: LocalMessage = {
@@ -286,7 +291,7 @@ export class MessageOperationStatePolicy {
     return unhandledKind(kind);
   }
 
-  private revertDelete<K extends OperationKind>({
+  private revert<K extends OperationKind>({
     messageId,
     optimistic,
     options,

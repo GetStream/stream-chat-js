@@ -1133,6 +1133,43 @@ describe('MessageOperations — optimistic lifecycle', () => {
       expect(lastPersisted()?.status).toBe('failed');
     });
 
+    it('restores the previous copy when the edit window has passed', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { handlers, lastPersisted, ops, store } = harness({ seed });
+
+      handlers.update = async () => {
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.update({ localMessage: { ...seed, text: 'after' } }));
+
+      expect(store.get('m1')).toBe(seed);
+      expect(lastPersisted()).toBe(seed);
+    });
+
+    it('does not restore over a fresher copy when the edit window has passed', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { handlers, ops, store } = harness({ seed });
+
+      const fresher = makeLocalMessage({
+        id: 'm1',
+        status: 'received',
+        text: 'from websocket',
+      });
+      handlers.update = async () => {
+        store.set('m1', fresher);
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.update({ localMessage: { ...seed, text: 'after' } }));
+
+      expect(store.get('m1')).toBe(fresher);
+    });
+
     // A failed edit is a message the server already has: resending it is rejected as a duplicate,
     // which the send path takes for a delivered send, showing text the server never saved.
     it('replays a failed edit as an edit when it is retried', async () => {
