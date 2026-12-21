@@ -49,7 +49,7 @@ This is the Feeds collections feature, made available to Chat messages.
 ### Sending
 
 1. A user can attach references to a new message, a thread reply and a reply that quotes another message.
-2. References alone do not make a message sendable; it still needs content (text, attachments and so on).
+2. References alone make a message sendable: a message can carry references and no text or other content.
 3. Right after sending, before the server answers, the message shows every reference it carries in a pending
    state. When the server answers, each one shows its resolved data.
 4. A send the server rejects because of a reference leaves the message failed, like any rejected send, and
@@ -65,7 +65,8 @@ This is the Feeds collections feature, made available to Chat messages.
 
 ### Drafts and scheduled messages
 
-1. A draft keeps its references, and restoring the draft restores them.
+1. A draft keeps its references, and restoring the draft restores them. A draft that holds only references
+   is kept; removing its last reference deletes the draft.
 2. A scheduled message keeps its references, and editing it starts from them. The server does not return
    resolved data for scheduled messages, so a scheduled message shows its references without data until it
    is sent.

@@ -115,12 +115,42 @@ describe('MessageComposer collection references', () => {
     expect(result?.localMessage).not.toHaveProperty('collections');
   });
 
-  it('does not make a message with only references sendable', async () => {
+  it('sends a message that has only references', async () => {
     const { messageComposer } = setup();
+    expect(messageComposer.hasSendableData).toBe(false);
+
     messageComposer.addCollectionRef('movies:dune');
 
-    expect(messageComposer.hasSendableData).toBe(false);
-    expect(messageComposer.compositionIsEmpty).toBe(true);
+    expect(messageComposer.hasSendableData).toBe(true);
+    expect(messageComposer.compositionIsEmpty).toBe(false);
+    const result = await messageComposer.compose();
+    expect(result?.message.collection_refs).toEqual(['movies:dune']);
+    expect(result?.message.text ?? '').toBe('');
+    expect(result?.localMessage.collection_refs).toEqual(['movies:dune']);
+  });
+
+  it('sends a message that has only references when pending uploads are allowed', () => {
+    const { messageComposer } = setup();
+    messageComposer.updateConfig({ attachments: { pendingUploadsEnabled: true } });
+
+    messageComposer.addCollectionRef('movies:dune');
+
+    expect(messageComposer.hasSendableData).toBe(true);
+  });
+
+  it('keeps a draft that has only references, and deletes it when the last one is removed', async () => {
+    const { messageComposer } = setup();
+    messageComposer.registerSubscriptions();
+    const deleteDraft = vi.spyOn(messageComposer, 'deleteDraft').mockResolvedValue();
+
+    messageComposer.addCollectionRef('movies:dune');
+    const result = await messageComposer.composeDraft();
+    expect(result?.draft.collection_refs).toEqual(['movies:dune']);
+    expect(deleteDraft).not.toHaveBeenCalled();
+
+    messageComposer.removeCollectionRef('movies:dune');
+    expect(deleteDraft).toHaveBeenCalledTimes(1);
+    expect(await messageComposer.composeDraft()).toBeUndefined();
   });
 
   it('restores the references of an edited message and keeps them on the edit', async () => {
@@ -181,6 +211,26 @@ describe('MessageComposer collection references', () => {
     const result = await messageComposer.composeDraft();
 
     expect(result?.draft.collection_refs).toEqual(['restaurants:noma', 'movies:dune']);
+  });
+
+  it('deletes a draft that held only references when the composition is cleared after a send', () => {
+    const draft: DraftResponse = {
+      channel_cid: 'messaging:test-channel-id',
+      created_at: msToNs(Date.now() - 60_000),
+      message: { collection_refs: ['movies:heat'], id: 'draft-message-id', text: '' },
+    };
+    const { channel, messageComposer } = setup(draft);
+    messageComposer.updateConfig({ drafts: { enabled: true } });
+    messageComposer.registerSubscriptions();
+    const channelDeleteDraft = vi
+      .spyOn(channel, 'deleteDraft')
+      .mockResolvedValue({} as Awaited<ReturnType<typeof channel.deleteDraft>>);
+
+    messageComposer.clear();
+
+    expect(channelDeleteDraft).toHaveBeenCalledWith({ parent_id: undefined });
+    expect(messageComposer.collectionRefs).toEqual([]);
+    expect(messageComposer.draftId).toBeNull();
   });
 
   it('composes no references into a draft without them', async () => {

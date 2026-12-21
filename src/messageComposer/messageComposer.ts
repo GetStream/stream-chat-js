@@ -547,7 +547,8 @@ export class MessageComposer extends WithSubscriptions {
         this.textComposer.activeCommandIsContent ||
         hasAttachmentContent ||
         this.pollId ||
-        this.locationComposer.validLocation
+        this.locationComposer.validLocation ||
+        this.collectionRefs.length
       );
     }
 
@@ -557,7 +558,8 @@ export class MessageComposer extends WithSubscriptions {
           this.textComposer.activeCommandIsContent ||
           this.attachmentManager.attachments.some(isSendableAttachment))) ||
       this.pollId ||
-      !!this.locationComposer.validLocation
+      !!this.locationComposer.validLocation ||
+      this.collectionRefs.length
     );
   }
 
@@ -571,7 +573,8 @@ export class MessageComposer extends WithSubscriptions {
       !this.textComposer.activeCommandIsContent &&
       !this.attachmentManager.attachments.length &&
       !this.pollId &&
-      !this.locationComposer.validLocation
+      !this.locationComposer.validLocation &&
+      !this.collectionRefs.length
     );
   }
 
@@ -1088,7 +1091,10 @@ export class MessageComposer extends WithSubscriptions {
   };
 
   clear = () => {
+    // The quote and the references are cleared before `initState` drops the draft id, so a draft
+    // that held only them is still deleted.
     this.setQuotedMessage(null);
+    this.setCollectionRefs([]);
     this.initState();
   };
 
