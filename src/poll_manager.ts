@@ -16,9 +16,16 @@ import type { PollVotesPaginatorOptions } from './pagination/paginators/PollVote
 import { formatMessage } from './utils';
 import { WithSubscriptions } from './utils/WithSubscriptions';
 
-type VotesPaginatorParams = Partial<
+/** What `client.polls.createAnswersPaginator()` and `createOptionVotesPaginator()` take. */
+export type PollVotesListParams = Partial<
   Pick<PollVotesPaginatorOptions, 'filter' | 'paginatorOptions' | 'sort'>
 > & { pollId: string };
+
+/** A poll's vote list and the function that stops its updates from the poll's vote events. */
+export type PollVotesList = {
+  paginator: PollVotesPaginator;
+  unregister: () => void;
+};
 
 const LATEST_ACTIVITY_FIRST: SortParamRequest[] = [
   { direction: -1, field: 'updated_at' },
@@ -60,9 +67,9 @@ export class PollManager extends WithSubscriptions {
   /**
    * A list of a poll's comments (its votes with `answer_text`), kept up to date from the poll's
    * vote events until `unregister()` is called. Ordered by `sort`, the most recently written or
-   * edited first by default.
+   * edited first by default. The server sorts votes by `id`, `created_at` or `updated_at`.
    */
-  public createAnswersPaginator = ({ filter, sort, ...params }: VotesPaginatorParams) =>
+  public createAnswersPaginator = ({ filter, sort, ...params }: PollVotesListParams) =>
     this.registerVotesPaginator({
       ...params,
       filter: { ...filter, is_answer: true },
@@ -72,11 +79,12 @@ export class PollManager extends WithSubscriptions {
   /**
    * A list of the votes for the option named by `filter.option_id`, kept up to date from the
    * poll's vote events until `unregister()` is called. Ordered by `sort`, newest first by default.
+   * The server sorts votes by `id`, `created_at` or `updated_at`.
    */
   public createOptionVotesPaginator = ({
     sort,
     ...params
-  }: VotesPaginatorParams & Pick<PollOptionVotesQueryParams, 'filter'>) =>
+  }: PollVotesListParams & Pick<PollOptionVotesQueryParams, 'filter'>) =>
     this.registerVotesPaginator({
       ...params,
       sort: sort?.length ? sort : NEWEST_FIRST,
@@ -152,7 +160,7 @@ export class PollManager extends WithSubscriptions {
 
   private registerVotesPaginator = (
     params: Omit<PollVotesPaginatorOptions, 'client'>,
-  ) => {
+  ): PollVotesList => {
     const paginator = new PollVotesPaginator({ ...params, client: this.client });
     this.votesPaginators.add(paginator);
     const unregister = () => {
