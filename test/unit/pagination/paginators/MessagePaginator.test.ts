@@ -6921,7 +6921,7 @@ describe('MessagePaginator', () => {
       );
     });
 
-    it('reports a failed jump in a thread with its parent message and thread', async () => {
+    it('reports a failed jump in a thread with its thread', async () => {
       notifications.addError.mockClear();
       const thread = { id: 'parent-1' } as unknown as Thread;
       const paginator = new MessagePaginator({
@@ -6936,24 +6936,21 @@ describe('MessagePaginator', () => {
       expect(notifications.addError).toHaveBeenCalledWith(
         expect.objectContaining({
           origin: {
-            context: {
-              channel,
-              messageId: 'missing',
-              parentMessageId: 'parent-1',
-              thread,
-            },
+            context: { channel, messageId: 'missing', thread },
             emitter: 'MessagePaginator.jumpToMessage',
           },
         }),
       );
     });
 
-    it('reports a failed jump to the latest message in a thread with its parent message', async () => {
+    it('reports a failed jump to the latest message in a thread with its thread', async () => {
       notifications.addError.mockClear();
+      const thread = { id: 'parent-1' } as unknown as Thread;
       const paginator = new MessagePaginator({
         channel,
         itemIndex,
         parentMessageId: 'parent-1',
+        thread,
       });
       respondWith('getReplies', []);
 
@@ -6961,7 +6958,7 @@ describe('MessagePaginator', () => {
       expect(notifications.addError).toHaveBeenCalledWith(
         expect.objectContaining({
           origin: {
-            context: { channel, parentMessageId: 'parent-1' },
+            context: { channel, thread },
             emitter: 'MessagePaginator.jumpToTheLatestMessage',
           },
         }),
