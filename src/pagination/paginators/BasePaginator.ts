@@ -2933,17 +2933,6 @@ export abstract class BasePaginator<T, Q, R = PaginationQueryReturnValue<T>> {
   }
 
   /**
-   * Whether a page's `tailward` cursor says it reaches the dataset tail: `null` always, and
-   * `undefined` too where the cursors come from the query, which leaves out the cursor on its last
-   * page (see `PaginationQueryReturnValue.tailward`).
-   */
-  private pageCursorReachesTail(tailward: string | null | undefined): boolean {
-    if (tailward === null) return true;
-    const takesCursorsFromQuery = this.isCursorPagination && !this.config.deriveCursor;
-    return tailward === undefined && takesCursorsFromQuery;
-  }
-
-  /**
    * Whether a fetched page reaches the head of the dataset, whatever query fetched it — for example a
    * page around an item that turns out to include the headmost one. Consulted when the query result
    * does not say (a `null` {@link PaginationQueryReturnValue.headward} does), with the page sorted in
@@ -3529,7 +3518,7 @@ export abstract class BasePaginator<T, Q, R = PaginationQueryReturnValue<T>> {
     // Asked before the ingest, which may itself advance what the paginator knows about the head.
     const reachesHead =
       headward === null || this.pageReachesHead(items, queryShape) === true;
-    const reachesTail = this.pageCursorReachesTail(tailward);
+    const reachesTail = tailward === null;
     // A non-destructive refresh merges page 1 into the interval it kept, so the ids that interval
     // held have to be read before the ingest below adds the page to it.
     const keptItemIds =
