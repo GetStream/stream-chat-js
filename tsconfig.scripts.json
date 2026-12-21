@@ -19,9 +19,7 @@
     "module": "nodenext",
     "moduleResolution": "nodenext",
     "lib": ["ES2023"],
-    "types": ["node"],
-    // `bundle.mts` imports `get-package-version.mjs`; its types are inferred from the JS.
-    "allowJs": true
+    "types": ["node"]
   },
-  "include": ["./scripts/**/*.mts"]
+  "include": ["./scripts/**/*.mts", "./vite.config.mts", "./vitest.config.mts"]
 }

@@ -45,6 +45,27 @@ export const DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG: MessageDeliveryReporterCo
 const isChannel = (item: Channel | Thread): item is Channel => item instanceof Channel;
 const isThread = (item: Channel | Thread): item is Thread => item instanceof Thread;
 
+/** Whether the channel's membership (`channel.state.membership`) holds a member row for the user. */
+const hasMemberRow = (channel: Channel) => {
+  const { membership } = channel.state;
+  return !!(membership?.user?.id ?? membership?.user_id);
+};
+
+/**
+ * Whether the server stores read and delivery state for the connected user in the channel: the user
+ * is a member and hasn't rejected the invite to it. Anyone else, an anonymous user included, gets a
+ * 200 that stores nothing for a mark-read or mark-delivered request: the channel never reads as
+ * caught up, and every new message would send another request.
+ *
+ * Decided only for an initialized channel (`channel.initialized`), whose query response carries the
+ * user's membership. Before that, including a channel restored from the offline database, the
+ * membership may not be loaded yet, so the server is assumed to store the state and requests go out.
+ */
+const serverStoresReceipts = (channel: Channel) => {
+  if (!channel.initialized) return true;
+  return hasMemberRow(channel) && channel.state.membership.invite_rejected_at == null;
+};
+
 type MessageId = string;
 type ChannelThreadCompositeId = string;
 
@@ -72,6 +93,9 @@ export class MessageDeliveryReporter {
     DEFAULT_MESSAGE_DELIVERY_REPORTER_CONFIG.markAsDeliveredBufferTimeoutMs;
   // Capped at `config.retryCountLimitForTimeoutIncrease`.
   protected requestRetryCount: number = 0;
+  // Advanced by `reset()`. Work queued before it (a request in flight, a throttled mark-read) compares
+  // the value it started with and does nothing once it changed.
+  private generation = 0;
 
   private readonly configController: ConfigController<MessageDeliveryReporterConfig>;
   get configState(): StateStore<MessageDeliveryReporterConfig> {
@@ -121,6 +145,26 @@ export class MessageDeliveryReporter {
   }: Pick<MessageDeliveryReporterConfig, 'markAsReadThrottleTimeoutMs'>) => {
     this.updateConfig({ markAsReadThrottleTimeoutMs });
   };
+
+  /**
+   * Drops everything queued for the connected user: the delivery candidates, the scheduled delivery
+   * report, the retry back-off and pending throttled mark-reads. A request already in flight still
+   * completes, but its outcome changes nothing here. The client calls it from `disconnectUser()`, so
+   * the next user reports nothing on the previous user's behalf. `throttledMarkRead` is replaced: a
+   * reference to it kept from before the reset does nothing.
+   */
+  public reset() {
+    this.generation += 1;
+    if (this.markDeliveredTimeout) clearTimeout(this.markDeliveredTimeout);
+    this.markDeliveredTimeout = null;
+    this.markDeliveredRequestPromise = null;
+    this.deliveryReportCandidates = new Map();
+    this.nextDeliveryReportCandidates = new Map();
+    this.resetBackOff();
+    this.throttledMarkRead = this.buildThrottledMarkRead(
+      this.config.markAsReadThrottleTimeoutMs,
+    );
+  }
 
   private get markDeliveredRequestInFlight() {
     return this.markDeliveredRequestPromise !== null;
@@ -238,6 +282,11 @@ export class MessageDeliveryReporter {
   // Candidates found while a request is in flight wait in the next buffer.
   private trackDeliveredCandidate(collection: Channel | Thread) {
     if (!MessageDeliveryReporter.hasPermissionToReportDeliveryFor(collection)) return;
+    // A candidate buffered while the user was a member is dropped too.
+    if (!serverStoresReceipts(isThread(collection) ? collection.channel : collection)) {
+      this.removeCandidateFor(collection);
+      return;
+    }
     const candidate = this.getNextDeliveryReportCandidate(collection);
     if (!candidate?.key) return;
     const buffer = this.markDeliveredRequestInFlight
@@ -256,7 +305,9 @@ export class MessageDeliveryReporter {
 
   /**
    * Records each collection's latest undelivered message and schedules a report if none is
-   * pending. For WS handling (`message.new`) and for ingesting channel query results.
+   * pending. For WS handling (`message.new`) and for ingesting channel query results. Nothing is
+   * tracked in a channel the user is not a member of, or rejected the invite to, as the server keeps
+   * no delivery state for them there.
    *
    * @param collections - The channels or threads whose candidates should be synced.
    */
@@ -279,6 +330,7 @@ export class MessageDeliveryReporter {
     if (!latest_delivered_messages.length) return;
 
     const payload = { ...options, latest_delivered_messages };
+    const generation = this.generation;
 
     const postFlightReconcile = ({
       preventSchedulingRetry,
@@ -297,11 +349,13 @@ export class MessageDeliveryReporter {
     };
 
     const handleSuccess = () => {
+      if (generation !== this.generation) return;
       this.resetBackOff();
       postFlightReconcile();
     };
 
     const handleError = (error: StreamAPIError | Error) => {
+      if (generation !== this.generation) return;
       // Requeue the failed batch ahead of the remaining candidates, so it is retried first.
       const newDeliveryReportCandidates = new Map(sendBuffer);
       for (const [k, v] of this.deliveryReportCandidates.entries()) {
@@ -337,7 +391,10 @@ export class MessageDeliveryReporter {
 
   /**
    * Marks the channel or thread read. With read events off (`channel.readEventsEnabled`) no request
-   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set.
+   * goes out: a channel is marked read locally when `localUnreadCountEnabled` is set. No request goes
+   * out either in a channel the user is not a member of (an anonymous user never is), or rejected
+   * the invite to, as the server keeps no read state for them there; with read events on, their
+   * local unread count is left as it is.
    *
    * @param collection - The channel or thread to mark as read.
    * @param options - Flags forwarded to the underlying `markRead` call.
@@ -346,6 +403,13 @@ export class MessageDeliveryReporter {
   public markRead = async (collection: Channel | Thread, options?: MarkReadRequest) => {
     const isThreadCollection = isThread(collection);
     const channel = isThreadCollection ? collection.channel : collection;
+    // A registered `markReadRequest` handler is skipped too, as it usually forwards to
+    // `channel.markRead()`. With read events off the usual rules below apply: no request goes out
+    // unless a handler sends one, and a channel with `localUnreadCountEnabled` resets its local count.
+    if (!serverStoresReceipts(channel) && channel.readEventsEnabled) {
+      return null;
+    }
+    const generation = this.generation;
     const requestOptions = isThreadCollection
       ? { ...options, thread_id: collection.id }
       : options;
@@ -377,8 +441,9 @@ export class MessageDeliveryReporter {
     }
 
     // A read implies delivery, so the candidate is dropped only if a request went out (a declining
-    // `markReadRequest` handler returns nothing).
-    if (result) this.removeCandidateFor(collection);
+    // `markReadRequest` handler returns nothing). After a `reset()` the buffers hold the next user's
+    // candidates, so they are left alone.
+    if (result && generation === this.generation) this.removeCandidateFor(collection);
     return result;
   };
 
@@ -387,6 +452,7 @@ export class MessageDeliveryReporter {
   // a shared one keeps only the latest call for its trailing edge and would drop another
   // collection's pending mark-read.
   private buildThrottledMarkRead = (intervalMs: number) => {
+    const generation = this.generation;
     const throttled = new WeakMap<
       Channel | Thread,
       (options?: MarkReadRequest) => void
@@ -396,6 +462,7 @@ export class MessageDeliveryReporter {
       if (!markRead) {
         markRead = throttle(
           (markReadOptions?: MarkReadRequest) => {
+            if (generation !== this.generation) return;
             void this.markRead(collection, markReadOptions).catch(() => undefined);
           },
           intervalMs,

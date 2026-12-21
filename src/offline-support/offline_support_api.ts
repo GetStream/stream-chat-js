@@ -30,6 +30,7 @@ import {
   channelTracksReadLocally,
   formatMessage,
   isDeletionBeforeTruncation,
+  isServerConfirmedMessage,
   isThreadOnlyReply,
   runDetached,
 } from '../utils';
@@ -183,6 +184,12 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
   /** Deletes a channel's messages as `channel.truncated` would, cascading to their reactions. */
   abstract deleteMessagesForChannel: OfflineDBApi['deleteMessagesForChannel'];
+
+  /**
+   * Deletes a channel's messages created in its hidden ranges, as a rewind hides them, cascading to
+   * their reactions. The messages in `keepMessageIds` stay.
+   */
+  abstract deleteMessagesForChannelInRanges: OfflineDBApi['deleteMessagesForChannelInRanges'];
 
   /** Deletes all pending tasks of a message (pending tasks table only). */
   abstract dropPendingTasks: OfflineDBApi['dropPendingTasks'];
@@ -426,6 +433,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
                 {
                   last_read: ownReads?.last_read ?? 0,
                   last_read_message_id: ownReads?.last_read_message_id,
+                  soft_unread: ownReads?.soft_unread,
                   unread_messages: unreadCount,
                   // `client.user` is `ClientUser` (all optional but `id`), so the cast holds only
                   // after connect. `blocked_user_ids` is supplied because the connect payload
@@ -683,6 +691,8 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
             {
               last_read,
               last_read_message_id,
+              soft_unread:
+                this.client.channelManager.get(cid)?.state.read[user.id]?.soft_unread,
               unread_messages: overriddenUnreadMessages,
               user,
             },
@@ -692,6 +702,46 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     return [];
+  };
+
+  /**
+   * Stores the current user's read row as the channel holds it after a soft unread mark or clear,
+   * including its `soft_unread` flag. Neither event moves the read position, so the row is taken
+   * from the channel rather than from the event.
+   *
+   * @param payload.event - The WS event we are trying to process.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public handleSoftUnread = async ({
+    event,
+    execute = true,
+  }: {
+    event: EventPayload<'notification.mark_unread' | 'notification.soft_unread_cleared'>;
+    execute?: boolean;
+  }) => {
+    const { cid, user } = event;
+    const ownUserId = this.client.userId;
+    if (!cid || !ownUserId || user?.id !== ownUserId) return [];
+
+    const ownRead = this.client.channelManager.get(cid)?.state.read[ownUserId];
+    if (!ownRead) return [];
+
+    return await this.queriesWithChannelGuard({ event, execute }, (executeOverride) =>
+      this.upsertReads({
+        cid,
+        execute: executeOverride,
+        reads: [
+          {
+            last_read: ownRead.last_read,
+            last_read_message_id: ownRead.last_read_message_id,
+            soft_unread: ownRead.soft_unread,
+            unread_messages: ownRead.unread_messages,
+            user: ownRead.user,
+          },
+        ],
+      }),
+    );
   };
 
   /**
@@ -924,6 +974,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
             {
               last_read: ownReads?.last_read ?? 0,
               last_read_message_id: ownReads?.last_read_message_id,
+              soft_unread: ownReads?.soft_unread,
               unread_messages: unreadCount,
               user: {
                 ...ownUser,
@@ -943,6 +994,82 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     return [];
+  };
+
+  /**
+   * Deletes the messages in the event's hidden ranges, stores the channel's new data and, for a
+   * loaded channel, the own read with the unread count the channel set.
+   *
+   * @param payload.event - The WS event we are trying to process.
+   * @param payload.execute - Whether to immediately execute the queries. Defaults to `true`.
+   * @returns The prepared queries.
+   */
+  public handleChannelRewoundEvent = async ({
+    event,
+    execute = true,
+  }: {
+    event: EventPayload<'channel.rewound' | 'notification.channel_rewound'>;
+    execute?: boolean;
+  }) => {
+    const { channel, rewind } = event;
+    if (!channel || !rewind) return [];
+    const { cid } = channel;
+    // the newer rewind's write covers this one
+    if (this.client.channelManager.get(cid)?.isOlderThanAppliedRewind(rewind)) return [];
+
+    // the rewind keeps unsent messages in memory, as the server never had them
+    const unsentInMemory = this.client.messageStore
+      .values()
+      .filter((message) => message.cid === cid && !isServerConfirmedMessage(message))
+      .map(({ id }) => id);
+    // a channel that is not loaded has its failed messages only here
+    const failedInDb = (await this.getFailedMessages({ cid }).catch(() => [])).map(
+      ({ id }) => id,
+    );
+
+    let queries = [
+      ...(await this.deleteMessagesForChannelInRanges({
+        cid,
+        hiddenRanges: event.hidden_ranges ?? [],
+        keepMessageIds: [...new Set([...unsentInMemory, ...failedInDb])],
+        execute: false,
+      })),
+      ...(await this.upsertChannelData({ channel, execute: false })),
+    ];
+
+    // As in `handleChannelTruncatedEvent`, only for a loaded channel that tracks reads; unlike it,
+    // only with an own read, since the rewind stores the count the channel set.
+    const ownUser = this.client.user;
+    const activeChannel = this.client.channelManager.get(cid);
+    const tracksReadLocally = channelTracksReadLocally(activeChannel);
+    const ownRead = ownUser && activeChannel?.state.read[ownUser.id];
+    if (ownUser && ownRead && (activeChannel.readEventsEnabled || tracksReadLocally)) {
+      queries = [
+        ...queries,
+        ...(await this.upsertReads({
+          cid,
+          execute: false,
+          reads: [
+            {
+              last_read: ownRead.last_read,
+              last_read_message_id: ownRead.last_read_message_id,
+              soft_unread: ownRead.soft_unread,
+              unread_messages: ownRead.unread_messages,
+              user: {
+                ...ownUser,
+                blocked_user_ids: ownUser.blocked_user_ids ?? [],
+              } as UserResponse,
+            },
+          ],
+        })),
+      ];
+    }
+
+    if (execute) {
+      await this.executeSqlBatch(queries);
+    }
+
+    return queries;
   };
 
   /**
@@ -1108,7 +1235,15 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     }
 
     if (type === 'notification.mark_unread') {
+      // The DB stores channel reads only. A thread mark unread carries the thread's count and read
+      // time (and `thread_id` but no `thread`), which must not land on the channel's row.
+      if (event.thread_id) return [];
+      if (event.soft_unread) return this.handleSoftUnread({ event, execute });
       return this.handleRead({ event, execute });
+    }
+
+    if (type === 'notification.soft_unread_cleared') {
+      return this.handleSoftUnread({ event, execute });
     }
 
     if (type.startsWith('member.')) {
@@ -1158,6 +1293,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
 
     if (type === 'channel.truncated') {
       return await this.handleChannelTruncatedEvent({ event, execute });
+    }
+
+    if (type === 'channel.rewound' || type === 'notification.channel_rewound') {
+      return await this.handleChannelRewoundEvent({ event, execute });
     }
 
     return [];

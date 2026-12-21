@@ -43,6 +43,7 @@ export class MockOfflineDB extends AbstractOfflineDB {
   deleteMember = vi.fn();
   deleteChannel = vi.fn();
   deleteMessagesForChannel = vi.fn();
+  deleteMessagesForChannelInRanges = vi.fn();
   dropPendingTasks = vi.fn();
   hardDeleteMessage = vi.fn();
   softDeleteMessage = vi.fn();

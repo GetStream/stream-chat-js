@@ -166,19 +166,25 @@ const createAppBannedFilterResolver = (
   },
 });
 
-const createHasUnreadFilterResolver = (
-  client: StreamChat,
-): FieldToDataResolver<Channel> => ({
+// An unread count, or a mark without a message (`soft_unread`), as the server's `has_unread`.
+const hasUnreadFilterResolver: FieldToDataResolver<Channel> = {
   matchesField: (field) => field === 'has_unread',
-  resolve: (channel) => {
-    const ownUserId = client.userId;
-    return (
-      ownUserId &&
-      channel.state.read[ownUserId] &&
-      channel.state.read[ownUserId].unread_messages > 0
-    );
-  },
-});
+  resolve: (channel) => channel.state.hasUnread,
+};
+
+/**
+ * One sort value for `has_unread` and `unread_count`, in the server's order: channels with a count
+ * (1, or the count), then soft unread channels (0), then read ones (-1).
+ * Descending puts counted channels first and read ones last; ascending is the reverse.
+ */
+const resolveUnreadSortValue = (
+  channel: Channel,
+  field: 'has_unread' | 'unread_count',
+): number => {
+  const { unreadCount } = channel.state;
+  if (unreadCount > 0) return field === 'has_unread' ? 1 : unreadCount;
+  return channel.state.softUnread ? 0 : -1;
+};
 
 const hiddenFilterResolver: FieldToDataResolver<Channel> = {
   matchesField: (field) => field === 'hidden',
@@ -279,29 +285,21 @@ const dataFieldFilterResolver: FieldToDataResolver<Channel> = {
 };
 
 // Channel data is split between `Channel.data` and `Channel.state`.
-const createChannelSortPathResolver = (client: StreamChat): PathResolver<Channel> => {
-  const hasUnreadResolver = createHasUnreadFilterResolver(client);
-  return (channel, path) => {
-    switch (path) {
-      case 'last_message_at':
-        return channel.messagePaginator.latestMessageAt;
-      case 'has_unread': {
-        return hasUnreadResolver.resolve(channel, path);
-      }
-      case 'last_updated': {
-        return lastUpdatedFilterResolver.resolve(channel, path) ?? 0;
-      }
-      case 'pinned_at':
-        return channel.state.membership.pinned_at;
-      case 'unread_count': {
-        const userId = client.userId;
-        // a channel without a read entry for the user has nothing unread
-        return userId ? (channel.state.read[userId]?.unread_messages ?? 0) : 0;
-      }
-      default:
-        return resolveChannelDataValue(channel, path);
+const channelSortPathResolver: PathResolver<Channel> = (channel, path) => {
+  switch (path) {
+    case 'last_message_at':
+      return channel.messagePaginator.latestMessageAt;
+    case 'has_unread':
+    case 'unread_count':
+      return resolveUnreadSortValue(channel, path);
+    case 'last_updated': {
+      return lastUpdatedFilterResolver.resolve(channel, path) ?? 0;
     }
-  };
+    case 'pinned_at':
+      return channel.state.membership.pinned_at;
+    default:
+      return resolveChannelDataValue(channel, path);
+  }
 };
 
 /**
@@ -381,7 +379,7 @@ export class ChannelPaginator extends BasePaginator<Channel, ChannelQueryShape> 
     this.setFilterResolvers([
       archivedFilterResolver,
       createAppBannedFilterResolver(client),
-      createHasUnreadFilterResolver(client),
+      hasUnreadFilterResolver,
       hiddenFilterResolver,
       inviteFilterResolver,
       joinedFilterResolver,
@@ -408,7 +406,7 @@ export class ChannelPaginator extends BasePaginator<Channel, ChannelQueryShape> 
   protected buildSortComparator(sort: SortParamRequest[]) {
     const defaultComparator = makeComparator<Channel>({
       sort,
-      resolvePathValue: createChannelSortPathResolver(this.client),
+      resolvePathValue: channelSortPathResolver,
       tiebreaker: (l, r) => {
         const leftId = this.getItemId(l);
         const rightId = this.getItemId(r);

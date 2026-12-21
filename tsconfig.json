@@ -1,11 +1,11 @@
 {
-  // `tsc` only emits declarations; the JS bundles come from esbuild (`scripts/bundle.mts`).
+  // `tsc` only emits declarations; the JS bundles come from Vite (`vite.config.mts`).
   "extends": "@stream-io/js-config/tsconfig/library-web.json",
   "compilerOptions": {
-    // esbuild and Vitest read this flag. ES2022 would otherwise default it to `true` and switch the
+    // Vite and Vitest read this flag. ES2022 would otherwise default it to `true` and switch the
     // shipped bundles to [[Define]] class-field semantics; the SDK keeps [[Set]] as it had on ES2020.
     "useDefineForClassFields": false,
-    // Sources are handed to esbuild as written; `Preserve` checks them the way a bundler reads them.
+    // Sources are handed to Vite as written; `Preserve` checks them the way a bundler reads them.
     "module": "Preserve",
     "types": ["node"],
 

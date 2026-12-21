@@ -1,3 +1,16 @@
+## [10.7.0](https://github.com/GetStream/stream-chat-js/compare/v10.6.0...v10.7.0) (2026-12-16)
+
+### Bug Fixes
+
+* **channel:** drop messages hidden by a cleared history ([#2050](https://github.com/GetStream/stream-chat-js/issues/2050)) ([1cac26a](https://github.com/GetStream/stream-chat-js/commit/1cac26a1ad079df7ad1205ed46ded8cea1c79d48)), closes [GetStream/getstream.io#1284](https://github.com/GetStream/getstream.io/issues/1284)
+* **channel:** keep membership.notifications_muted in sync with channel mutes ([#2049](https://github.com/GetStream/stream-chat-js/issues/2049)) ([59275f6](https://github.com/GetStream/stream-chat-js/commit/59275f676c4eeaf9d5e2bb125887b480a6a4f4a8))
+* **channel:** re-create a deleted distinct channel by members ([#1098](https://github.com/GetStream/stream-chat-js/issues/1098)) ([#2048](https://github.com/GetStream/stream-chat-js/issues/2048)) ([b565923](https://github.com/GetStream/stream-chat-js/commit/b565923d5dcb50082ed45d164a5d04a0839165cd))
+* **deps:** bump @stream-io/state-store to 1.4.1 ([#2062](https://github.com/GetStream/stream-chat-js/issues/2062)) ([67fbb02](https://github.com/GetStream/stream-chat-js/commit/67fbb0225f76cafdb35899ed16f29136aef2fb70))
+
+### Features
+
+* **channel:** mark a channel unread without a message (soft unread) ([#2068](https://github.com/GetStream/stream-chat-js/issues/2068)) ([770abc4](https://github.com/GetStream/stream-chat-js/commit/770abc418b5b0a1ebd678a412869cf0c0d2e0722))
+
 ## [10.6.0](https://github.com/GetStream/stream-chat-js/compare/v10.5.0...v10.6.0) (2026-12-07)
 
 ### Bug Fixes

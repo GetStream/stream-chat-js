@@ -8,11 +8,18 @@ export default defineConfig(
     ignores: ['.claude', 'src/@types', '*.{js,ts}'],
   },
   {
-    // Only the SDK sources, the build/codegen scripts and the docs snippets are linted. Other files
-    // ESLint picks up by default (the `.js` unit tests, `scripts/*.mjs`, the dev extension) match no
-    // rules, so `lint-staged` can still pass them to `eslint` without an "ignored file" warning.
+    // Only the SDK sources, the build/codegen scripts, the Vite/Vitest configs and the docs snippets
+    // are linted. Other files ESLint picks up by default (the `.js` unit tests, `scripts/*.mjs`, the
+    // dev extension) match no rules, so `lint-staged` can still pass them to `eslint` without an
+    // "ignored file" warning.
     name: 'stream-chat/base',
-    files: ['src/**/*.{js,ts}', 'scripts/**/*.mts', 'test/docs-snippets/**/*.{ts,mts}'],
+    files: [
+      'src/**/*.{js,ts}',
+      'scripts/**/*.mts',
+      'vite.config.mts',
+      'vitest.config.mts',
+      'test/docs-snippets/**/*.{ts,mts}',
+    ],
     extends: [base, generated(['src/gen/**/*.ts'])],
     rules: {
       'arrow-body-style': 'error',

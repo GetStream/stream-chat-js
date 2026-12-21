@@ -4496,3 +4496,102 @@ describe('ChannelPaginator', () => {
     });
   });
 });
+
+describe('ChannelPaginator and soft unread channels', () => {
+  let client: StreamChat;
+  const lastRead = convertDateToTimestamp(new Date('2026-01-01T00:00:00.000Z'));
+
+  const makeChannel = (
+    id: string,
+    ownRow?: { unread_messages: number; soft_unread?: boolean },
+  ) => {
+    const channel = new Channel(client, 'messaging', id, {});
+    if (ownRow) {
+      channel.state.read = { [user.id]: { last_read: lastRead, user, ...ownRow } };
+    }
+    return channel;
+  };
+
+  let counted: Channel;
+  let moreCounted: Channel;
+  let soft: Channel;
+  let read: Channel;
+  let noRow: Channel;
+
+  beforeEach(() => {
+    client = getClientWithUser(user);
+    counted = makeChannel('counted', { unread_messages: 2 });
+    moreCounted = makeChannel('more-counted', { unread_messages: 5 });
+    soft = makeChannel('soft', { unread_messages: 0, soft_unread: true });
+    read = makeChannel('read', { unread_messages: 0, soft_unread: false });
+    noRow = makeChannel('no-row');
+  });
+
+  const sortIds = (sort: SortParamRequest[], channels: Channel[]) => {
+    const paginator = new ChannelPaginator({ client, sort });
+    return [...channels].sort(paginator.sortComparator).map(({ id }) => id);
+  };
+
+  it('a has_unread filter takes a soft unread channel and drops it when the flag clears', () => {
+    const paginator = new ChannelPaginator({ client, filters: { has_unread: true } });
+
+    expect(paginator.matchesFilter(counted)).toBe(true);
+    expect(paginator.matchesFilter(soft)).toBe(true);
+    expect(paginator.matchesFilter(read)).toBe(false);
+    expect(paginator.matchesFilter(noRow)).toBe(false);
+
+    soft._clearOwnSoftUnread();
+    expect(paginator.matchesFilter(soft)).toBe(false);
+  });
+
+  it('a has_unread: false filter takes read channels only', () => {
+    const paginator = new ChannelPaginator({ client, filters: { has_unread: false } });
+
+    expect(paginator.matchesFilter(soft)).toBe(false);
+    expect(paginator.matchesFilter(read)).toBe(true);
+    expect(paginator.matchesFilter(noRow)).toBe(true);
+  });
+
+  it('sorts has_unread descending: counted, then soft, then read', () => {
+    expect(
+      sortIds([{ field: 'has_unread', direction: -1 }], [read, soft, counted]),
+    ).toEqual(['counted', 'soft', 'read']);
+  });
+
+  it('sorts has_unread ascending: read, then soft, then counted', () => {
+    expect(
+      sortIds([{ field: 'has_unread', direction: 1 }], [counted, soft, read]),
+    ).toEqual(['read', 'soft', 'counted']);
+  });
+
+  it('sorts unread_count descending: by count, then soft, then read', () => {
+    expect(
+      sortIds(
+        [{ field: 'unread_count', direction: -1 }],
+        [read, soft, counted, moreCounted],
+      ),
+    ).toEqual(['more-counted', 'counted', 'soft', 'read']);
+  });
+
+  it('sorts unread_count ascending: read, then soft, then by count', () => {
+    expect(
+      sortIds(
+        [{ field: 'unread_count', direction: 1 }],
+        [moreCounted, counted, soft, read],
+      ),
+    ).toEqual(['read', 'soft', 'counted', 'more-counted']);
+  });
+
+  it('sorts a channel with no own read row with the read ones', () => {
+    // equal on the unread value, so the `cid` tiebreaker decides, both ways
+    expect(
+      sortIds([{ field: 'has_unread', direction: -1 }], [read, noRow, soft]),
+    ).toEqual(['soft', 'no-row', 'read']);
+    expect(sortIds([{ field: 'has_unread', direction: 1 }], [read, noRow, soft])).toEqual(
+      ['no-row', 'read', 'soft'],
+    );
+    expect(
+      sortIds([{ field: 'has_unread', direction: -1 }], [noRow, soft, counted]),
+    ).toEqual(['counted', 'soft', 'no-row']);
+  });
+});
