@@ -3552,6 +3552,43 @@ describe('MessageComposer submit lifecycle', () => {
     expect(updated).toBe('sent');
     expect(update).toHaveBeenCalledTimes(1);
   });
+
+  it('reports an update failure through client.notifications', async () => {
+    const { messageComposer, mockChannel } = setup();
+    withText(messageComposer);
+    const addError = vi.spyOn(messageComposer.client.notifications, 'addError');
+    vi.spyOn(mockChannel.messageOperations, 'update').mockRejectedValue(
+      new Error('nope'),
+    );
+
+    await expect(messageComposer.update()).resolves.toBe('failed');
+
+    expect(addError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({ type: 'api:message:update:failed' }),
+      }),
+    );
+  });
+
+  it('reports an update rejected because the edit window has passed', async () => {
+    const { messageComposer, mockChannel } = setup();
+    withText(messageComposer);
+    const addError = vi.spyOn(messageComposer.client.notifications, 'addError');
+    vi.spyOn(mockChannel.messageOperations, 'update').mockRejectedValue(
+      Object.assign(new Error('This message can no longer be edited'), {
+        code: 142,
+        status: 403,
+      }),
+    );
+
+    await expect(messageComposer.update()).resolves.toBe('failed');
+
+    expect(addError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: expect.objectContaining({ type: 'api:message:update:window-expired' }),
+      }),
+    );
+  });
 });
 
 describe('MessageComposerConfig.retainCompositionOnSubmit', () => {
