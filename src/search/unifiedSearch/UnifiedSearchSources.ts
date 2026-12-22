@@ -80,17 +80,16 @@ abstract class UnifiedSearchSource<T> extends BaseSearchSource<T> {
   }
 
   /**
-   * A section's own failure is retryable for `backend_timeout`, `backend_unavailable` and
-   * `not_returned`, and final for any other code. A failure of the whole request (any HTTP status,
-   * offline, a network failure) is retryable: the server reports what a section can't do inside a
-   * 200 answer, so a failed request says nothing about the search itself.
+   * A section's own failure, reported inside a 200 answer, is retryable for `backend_timeout`,
+   * `backend_unavailable` and `not_returned`, and final for any other code. A failure of the whole
+   * request follows the base rule.
    *
    * @param error - The error a query failed with.
    */
   isRetryableError(error: Error) {
     return error instanceof UnifiedSearchError
       ? RETRYABLE_UNIFIED_SEARCH_ERROR_CODES.has(error.code)
-      : true;
+      : super.isRetryableError(error);
   }
 
   /** What identifies an item, for dropping repeats. */

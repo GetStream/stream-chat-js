@@ -42,12 +42,12 @@ class TestSearchSource extends BaseSearchSource<Item> {
   }
 }
 
-/** A section as UnifiedSearch builds it: section codes decide, and a whole-request failure retries. */
+/** A section as UnifiedSearch builds it: its own codes decide, and the base rule for a failed request. */
 class SectionSource extends TestSearchSource {
   isRetryableError(error: Error) {
     return error instanceof UnifiedSearchError
       ? RETRYABLE_SECTION_CODES.includes(error.code)
-      : true;
+      : super.isRetryableError(error);
   }
 }
 
@@ -281,19 +281,13 @@ describe('getSearchSourceStatus', () => {
       expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
     });
 
-    it('final for a 403 in a source with the base rule', () => {
-      const error = apiError(17, 403);
-      const source = sourceIn(new TestSearchSource(), { lastQueryError: error });
-      expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
-    });
-
     it.each([
-      ['400', apiError(4, 400)],
-      ['403', apiError(17, 403)],
-      ['500', apiError(-1, 500)],
-    ])('retryable for a whole-request %s in a section', (_, error) => {
-      const source = sourceIn(new SectionSource(), { lastQueryError: error });
-      expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: true });
+      ['a source', () => new TestSearchSource()],
+      ['a section', () => new SectionSource()],
+    ])('final for a 403 to the whole request, in %s', (_, makeSource) => {
+      const error = apiError(17, 403);
+      const source = sourceIn(makeSource(), { lastQueryError: error });
+      expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
     });
 
     it('takes retryable from the base rule for an interface-only source', () => {

@@ -555,6 +555,7 @@ describe('UnifiedSearch', () => {
       ['a 429', apiError(9, 429), true],
       ['backend_timeout', undefined, true],
       ['a 500', apiError(-1, 500), true],
+      ['a 400', apiError(4, 400), false],
       ['internal_error', undefined, false],
       ['unsupported', undefined, false],
     ])(
@@ -583,6 +584,21 @@ describe('UnifiedSearch', () => {
         );
       },
     );
+
+    it('does not send a rejected cursor again', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      controllerFor(unifiedSearch).search('ali');
+      searchAll.mockResolvedValueOnce(response(firstPage()));
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+
+      searchAll.mockRejectedValue(apiError(4, 400));
+      await unifiedSearch.messages.executeQuery();
+      expect(requestOfCall(1).next).toEqual({ messages: 'messages-2' });
+
+      unifiedSearch.messages.search();
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+      expect(searchAll).toHaveBeenCalledTimes(2);
+    });
 
     it('aborts a next page in flight once a new text goes out, and drops its answer', async () => {
       const unifiedSearch = new UnifiedSearch(client);
@@ -708,15 +724,15 @@ describe('UnifiedSearch', () => {
     });
 
     it.each([
-      ['a 503', apiError(undefined, 503)],
-      ['a 429', apiError(9, 429)],
-      ['offline', new AxiosError('Network Error', AxiosError.ERR_NETWORK)],
-      ['a 500', apiError(-1, 500)],
-      ['a 400', apiError(4, 400)],
-      ['a 403', apiError(17, 403)],
+      ['a 503', apiError(undefined, 503), true],
+      ['a 429', apiError(9, 429), true],
+      ['offline', new AxiosError('Network Error', AxiosError.ERR_NETWORK), true],
+      ['a 500', apiError(-1, 500), true],
+      ['a 400', apiError(4, 400), false],
+      ['a 403', apiError(17, 403), false],
     ])(
-      'gives a request error (%s) to every section, as it came, with Try again',
-      async (_, error) => {
+      'gives a request error (%s) to every section, as it came',
+      async (_, error, retryable) => {
         const unifiedSearch = new UnifiedSearch(client);
         const controller = controllerFor(unifiedSearch);
         searchAll.mockRejectedValue(error);
@@ -726,12 +742,12 @@ describe('UnifiedSearch', () => {
 
         for (const source of [unifiedSearch.channels, unifiedSearch.messages]) {
           expect(source.lastQueryError).toBe(error);
-          expect(source.hasNext).toBe(true);
+          expect(source.hasNext).toBe(retryable);
         }
         expect(getSearchStatus(controller)).toEqual({
           status: 'failed',
           error,
-          retryable: true,
+          retryable,
         });
       },
     );
@@ -1079,8 +1095,9 @@ describe('UnifiedSearch', () => {
       ['HTTP 429', apiError(9, 429), true],
       ['HTTP 503', apiError(undefined, 503), true],
       ['HTTP 500', apiError(-1, 500), true],
-      ['HTTP 400', apiError(4, 400), true],
-      ['HTTP 403', apiError(17, 403), true],
+      ['HTTP 400', apiError(4, 400), false],
+      ['HTTP 401', apiError(40, 401), false],
+      ['HTTP 403', apiError(17, 403), false],
       ['a plain error', new Error('boom'), true],
     ])('%s: %s', (_, error, expected) => {
       const { channels, messages, users } = new UnifiedSearch(client);
