@@ -1149,6 +1149,31 @@ describe('MessageOperations — optimistic lifecycle', () => {
       expect(lastPersisted()).toBe(seed);
     });
 
+    it('restores the previous copy when the edit window passes while an attachment uploads', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { context, handlers, lastPersisted, ops, store } = harness({ seed });
+      const uploaded = [{ image_url: 'https://cdn.example.com/a.jpg', type: 'image' }];
+      context.settlePendingUploads = async () => ({ attachments: uploaded });
+
+      let attachmentsInFlight: LocalMessage['attachments'];
+      handlers.update = async () => {
+        attachmentsInFlight = store.get('m1')?.attachments;
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(
+        ops.update({
+          localMessage: { ...seed, attachments: [{ type: 'image' }], text: 'after' },
+        }),
+      );
+
+      expect(attachmentsInFlight).toBe(uploaded);
+      expect(store.get('m1')).toBe(seed);
+      expect(lastPersisted()).toBe(seed);
+    });
+
     it('does not restore over a fresher copy when the edit window has passed', async () => {
       const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
       const { handlers, ops, store } = harness({ seed });
