@@ -26,7 +26,7 @@
     "lib": ["ES2022", "DOM", "ES2022.Error"],
     "moduleResolution": "bundler",
     "module": "Preserve",
-    "target": "ES2020",
+    "target": "ES2022",
     "types": ["node"]
   },
   "include": ["./src/**/*"]
