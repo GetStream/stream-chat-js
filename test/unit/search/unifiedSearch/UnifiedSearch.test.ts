@@ -1101,6 +1101,17 @@ describe('UnifiedSearch', () => {
     });
   });
 
+  it.each([
+    ['unsupported', new UnifiedSearchError('unsupported'), true],
+    ['internal_error', new UnifiedSearchError('internal_error'), false],
+    ['HTTP 403', apiError(17, 403), false],
+  ])('isUnavailableError: %s: %s', (_, error, expected) => {
+    const { channels, messages, users } = new UnifiedSearch(client);
+    for (const section of [channels, messages, users]) {
+      expect(section.isUnavailableError(error)).toBe(expected);
+    }
+  });
+
   describe('isRetryableError', () => {
     it.each([
       ['backend_timeout', new UnifiedSearchError('backend_timeout'), true],

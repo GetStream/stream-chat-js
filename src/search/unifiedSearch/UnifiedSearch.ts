@@ -226,12 +226,11 @@ export class UnifiedSearch {
         reject(abortError(signal));
         return;
       }
-      const trimmedQuery = query.trim();
-      const key = next ? `next:${++this.batchKeyCount}` : `query:${trimmedQuery}`;
+      const key = next ? `next:${++this.batchKeyCount}` : `query:${query}`;
       let batch = this.pendingBatches.get(key);
       if (!batch) {
         batch = {
-          query: trimmedQuery,
+          query,
           next: next ? { cursor: next, type } : undefined,
           parts: [],
         };

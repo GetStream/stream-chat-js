@@ -37,8 +37,8 @@ export type SearchSourceOptions = {
   /** Clears loaded items when a new search query starts. Defaults to `true`. */
   resetOnNewSearchQuery?: boolean;
   /**
-   * The longest query the source searches, in code points, counted after trimming. A longer query
-   * is not sent. Unset by default: no limit, and the text is not trimmed.
+   * The longest query the source searches, in code points, counted after trimming. The text is sent
+   * trimmed, and a longer one is not sent. Unset by default: no limit, and the text is not trimmed.
    */
   maxQueryLength?: number;
 };

@@ -42,12 +42,16 @@ class TestSearchSource extends BaseSearchSource<Item> {
   }
 }
 
-/** A section as UnifiedSearch builds it: its own codes decide, and the base rule for a failed request. */
+/** A section as UnifiedSearch builds it: its own codes decide, and the base rules for a failed request. */
 class SectionSource extends TestSearchSource {
   isRetryableError(error: Error) {
     return error instanceof UnifiedSearchError
       ? RETRYABLE_SECTION_CODES.includes(error.code)
       : super.isRetryableError(error);
+  }
+
+  isUnavailableError(error: Error) {
+    return error instanceof UnifiedSearchError && error.code === 'unsupported';
   }
 }
 
@@ -240,12 +244,32 @@ describe('getSearchSourceStatus', () => {
     });
   });
 
-  describe('unavailable: a final error that says the source cannot be searched', () => {
+  describe('unavailable: an error that says the source cannot be searched', () => {
     it('for the section code unsupported', () => {
       const source = sourceIn(new SectionSource(), {
         lastQueryError: new UnifiedSearchError('unsupported'),
       });
       expect(sourceStatus(source)).toEqual({ status: 'unavailable' });
+    });
+
+    it("for any source, by the source's own isUnavailableError()", () => {
+      class CustomSource extends TestSearchSource {
+        isUnavailableError(error: Error) {
+          return error.message === 'turned off';
+        }
+      }
+      const statusFor = (error: Error) =>
+        sourceStatus(sourceIn(new CustomSource(), { lastQueryError: error }));
+
+      expect(statusFor(new Error('turned off'))).toEqual({ status: 'unavailable' });
+      const error = new Error('boom');
+      expect(statusFor(error)).toEqual({ status: 'failed', error, retryable: true });
+    });
+
+    it('for no error of a source without isUnavailableError()', () => {
+      const error = new UnifiedSearchError('unsupported');
+      const source = sourceIn(new TestSearchSource(), { lastQueryError: error });
+      expect(sourceStatus(source)).toEqual({ status: 'failed', error, retryable: false });
     });
   });
 

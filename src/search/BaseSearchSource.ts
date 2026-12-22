@@ -49,6 +49,12 @@ interface ISearchSource<T = any> {
    */
   isRetryableError?(error: Error): boolean;
 
+  /**
+   * Whether this error says the source can't be searched at all, so a UI hides the source instead of
+   * drawing a failure. Without it, no error does.
+   */
+  isUnavailableError?(error: Error): boolean;
+
   readonly hasNext: boolean;
   readonly hasResults: boolean;
   readonly initialState: SearchSourceState<T>;
@@ -211,12 +217,17 @@ abstract class BaseSearchSourceBase<
    * @param text - The text to check.
    */
   acceptsQuery(text: string) {
-    if (typeof this.maxQueryLength === 'undefined') {
-      return !!text || this.allowEmptySearchString;
-    }
-    const trimmed = text.trim();
-    if (!trimmed && !this.allowEmptySearchString) return false;
-    return Array.from(trimmed).length <= this.maxQueryLength;
+    const queryText = this.getQueryText(text);
+    if (!queryText) return this.allowEmptySearchString;
+    return (
+      typeof this.maxQueryLength === 'undefined' ||
+      Array.from(queryText).length <= this.maxQueryLength
+    );
+  }
+
+  /** The text a query sends for the typed one: trimmed when `maxQueryLength` is set. */
+  protected getQueryText(text: string) {
+    return typeof this.maxQueryLength === 'undefined' ? text : text.trim();
   }
 
   /**
@@ -361,7 +372,7 @@ abstract class BaseSearchSourceBase<
       );
     }
 
-    return { searchString, hasNewSearchQuery };
+    return { searchString: this.getQueryText(searchString), hasNewSearchQuery };
   }
 
   /**

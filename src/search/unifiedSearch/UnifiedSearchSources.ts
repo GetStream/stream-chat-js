@@ -92,6 +92,11 @@ abstract class UnifiedSearchSource<T> extends BaseSearchSource<T> {
       : super.isRetryableError(error);
   }
 
+  /** A section that answered `unsupported` (for example, search turned off for the app). */
+  isUnavailableError(error: Error) {
+    return error instanceof UnifiedSearchError && error.code === 'unsupported';
+  }
+
   /** What identifies an item, for dropping repeats. */
   protected abstract itemKey(item: T): string;
 

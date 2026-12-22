@@ -1,6 +1,5 @@
 import type { SearchSource } from './BaseSearchSource';
 import type { SearchController } from './SearchController';
-import { UnifiedSearchError } from './unifiedSearch/UnifiedSearchError';
 import { isAPIError, isErrorRetryable, isTransportFailure } from '../errors';
 
 /** What a UI draws for one search source; see {@link getSearchSourceStatus}. */
@@ -27,14 +26,6 @@ export const isRetryableSearchError = (error: unknown): boolean => {
   return isErrorRetryable(error as Error & { code: number }) || isTransportFailure(error);
 };
 
-/**
- * Whether an error says the source can't be searched at all, so a UI hides it rather than drawing
- * a failure: a unified search section answered `unsupported` (for example, search turned off for
- * the app).
- */
-const isUnavailableError = (error: Error) =>
-  error instanceof UnifiedSearchError && error.code === 'unsupported';
-
 const acceptsQuery = (source: SearchSource, text: string) => {
   if (source.acceptsQuery) return source.acceptsQuery(text);
   // The check a source had before `acceptsQuery()`.
@@ -53,8 +44,8 @@ const isRetryableError = (source: SearchSource, error: Error) =>
  * - `idle`: the source doesn't search this text, or hasn't searched it (yet);
  * - `loading`: the typing pause, or the first page is loading;
  * - `results`: the source has rows. A next page that is loading or failed keeps this status;
- * - `unavailable`: the source can't be searched (a unified search section answered `unsupported`).
- *   A UI hides it;
+ * - `unavailable`: `source.isUnavailableError()` says the source can't be searched (a unified search
+ *   section answered `unsupported`). A UI hides it;
  * - `failed`: the first page failed. `retryable` comes from `source.isRetryableError()`;
  * - `empty`: the source answered with no rows.
  *
@@ -75,10 +66,8 @@ export function getSearchSourceStatus(
   if (searchQuery !== text) return { status: 'idle' };
   if (items?.length) return { status: 'results' };
   if (lastQueryError) {
+    if (source.isUnavailableError?.(lastQueryError)) return { status: 'unavailable' };
     const retryable = isRetryableError(source, lastQueryError);
-    if (!retryable && isUnavailableError(lastQueryError)) {
-      return { status: 'unavailable' };
-    }
     return { status: 'failed', error: lastQueryError, retryable };
   }
   if (Array.isArray(items)) return { status: 'empty' };

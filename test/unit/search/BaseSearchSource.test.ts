@@ -125,7 +125,30 @@ describe('BaseSearchSource', () => {
 
       expect(source.canExecuteQuery(' abc ')).toBe(true);
       await source.executeQuery(' abc ');
-      expect(source.queryMock).toHaveBeenCalledWith(' abc ', expect.anything());
+      expect(source.queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('with maxQueryLength, queries the trimmed text on every page and keeps the typed one', async () => {
+      const source = new TestSearchSource({ maxQueryLength: 3, pageSize: 1 });
+      source.activate();
+      source.queryMock.mockResolvedValue({ items: page(1) });
+
+      await source.executeQuery(' abc ');
+      await source.executeQuery();
+
+      expect(source.queryMock.mock.calls.map(([text]) => text)).toEqual(['abc', 'abc']);
+      expect(source.searchQuery).toBe(' abc ');
+    });
+
+    it('without maxQueryLength, queries the text as typed', async () => {
+      const source = new TestSearchSource();
+      source.activate();
+      source.queryMock.mockResolvedValue({ items: page(1) });
+
+      await source.executeQuery('  ');
+      await source.executeQuery(' abc ');
+
+      expect(source.queryMock.mock.calls.map(([text]) => text)).toEqual(['  ', ' abc ']);
     });
 
     it('decides whether the sync source runs a query', () => {
@@ -137,6 +160,8 @@ describe('BaseSearchSource', () => {
       expect(source.queryMock).not.toHaveBeenCalled();
       source.executeQuery('ab');
       expect(source.queryMock).toHaveBeenCalledWith('ab');
+      source.executeQuery(' cd ');
+      expect(source.queryMock).toHaveBeenLastCalledWith('cd');
     });
   });
 
