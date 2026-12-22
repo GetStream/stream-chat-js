@@ -210,7 +210,7 @@ export class MessageOperations {
   ): Promise<void> {
     const messageId = params.localMessage.id;
 
-    const optimistic = this.policy.optimistic(kind, params);
+    let optimistic = this.policy.optimistic(kind, params);
 
     // Carries what the settle step resolved, so a failure records partial progress.
     let effective = params;
@@ -237,6 +237,8 @@ export class MessageOperations {
             const withUrls = { ...held, attachments: settledAttachments };
             this.ctx.ingest(withUrls);
             this.ctx.persist(withUrls);
+            if (held === optimistic.applied)
+              optimistic = { ...optimistic, applied: withUrls };
           }
         }
 

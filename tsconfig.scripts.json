@@ -20,5 +20,5 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["./scripts/**/*.mts"]
+  "include": ["./scripts/**/*.mts", "./vite.config.mts", "./vitest.config.mts"]
 }

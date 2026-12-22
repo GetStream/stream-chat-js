@@ -595,6 +595,9 @@ describe('channelHasReadEvents', () => {
   });
 });
 
+// `mark-read` is not in the generated `ChannelOwnCapability` union yet.
+const MARK_READ = 'mark-read' as ChannelOwnCapability;
+
 describe('channelTracksReadLocally', () => {
   const setup = ({
     localUnreadCountEnabled,
@@ -620,12 +623,21 @@ describe('channelTracksReadLocally', () => {
     expect(channelTracksReadLocally(channel)).toBe(true);
   });
 
-  it('returns false when the channel has read events', () => {
+  it('returns false when the user can mark the channel read', () => {
+    const { channel } = setup({
+      localUnreadCountEnabled: true,
+      own_capabilities: ['read-events', MARK_READ],
+    });
+    expect(channelTracksReadLocally(channel)).toBe(false);
+  });
+
+  it('returns true for a non-member: read events on but no mark-read', () => {
     const { channel } = setup({
       localUnreadCountEnabled: true,
       own_capabilities: ['read-events'],
     });
-    expect(channelTracksReadLocally(channel)).toBe(false);
+    expect(channel.readEventsEnabled).toBe(true);
+    expect(channelTracksReadLocally(channel)).toBe(true);
   });
 
   it('returns false when local unread count is disabled', () => {

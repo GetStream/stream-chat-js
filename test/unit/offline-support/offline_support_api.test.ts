@@ -18,6 +18,7 @@ import {
   ReadStateResponse,
   StableWSConnection,
 } from '../../../src';
+import type { ChannelOwnCapability } from '../../../src';
 import { chatLoggerSystem } from '../../../src/logger';
 import { QUEUEABLE_OPERATIONS } from '../../../src/offline-support/queueableOperations';
 
@@ -698,6 +699,27 @@ describe('OfflineSupportApi', () => {
 
           const result = await offlineDb.handleNewMessage({
             event: { ...baseEvent, cid: noReadEventsResponse.channel.cid },
+            execute: false,
+          });
+
+          expect(offlineDb.upsertMessages).toHaveBeenCalled();
+          expect(offlineDb.upsertReads).not.toHaveBeenCalled();
+          expect(result).toEqual(mockUpsertMessagesQueries);
+        });
+
+        it('should not call upsertReads for a non-member: read events on but no mark-read', async () => {
+          const nonMemberResponse = generateChannel({
+            channel: {
+              id: 'non-member',
+              own_capabilities: ['read-events'],
+              type: 'messaging',
+            },
+            read: [generateReadResponse({ user: client.user })],
+          } as unknown as ChannelAPIResponse);
+          client.hydrateChannels([nonMemberResponse]);
+
+          const result = await offlineDb.handleNewMessage({
+            event: { ...baseEvent, cid: nonMemberResponse.channel.cid },
             execute: false,
           });
 
@@ -2220,6 +2242,30 @@ describe('OfflineSupportApi', () => {
           expect(offlineDb.deleteMessagesForChannel).toHaveBeenCalled();
           expect(offlineDb.upsertReads).not.toHaveBeenCalled();
         });
+
+        it('does not persist read state on truncate for a non-member: read events on but no mark-read', async () => {
+          const nonMemberResponse = generateChannel({
+            channel: {
+              id: 'non-member-truncate',
+              own_capabilities: ['read-events'],
+              type: 'messaging',
+            },
+            read: [generateReadResponse({ user: client.user })],
+          } as unknown as ChannelAPIResponse);
+          client.hydrateChannels([nonMemberResponse]);
+          const event = {
+            ...truncatedEvent,
+            channel: {
+              cid: nonMemberResponse.channel.cid,
+              truncated_at: convertDateToTimestamp('2025-05-20T10:00:00Z'),
+            } as ChannelResponse,
+          };
+
+          await offlineDb.handleChannelTruncatedEvent({ event, execute: false });
+
+          expect(offlineDb.deleteMessagesForChannel).toHaveBeenCalled();
+          expect(offlineDb.upsertReads).not.toHaveBeenCalled();
+        });
       });
 
       describe('handleChannelRewoundEvent', () => {
@@ -2307,6 +2353,25 @@ describe('OfflineSupportApi', () => {
           ];
           expect(offlineDb.executeSqlBatch).toHaveBeenCalledWith(queries);
           expect(result).toEqual(queries);
+        });
+
+        it('does not store the own read for a non-member: read events on but no mark-read', async () => {
+          const nonMemberResponse = generateChannel({
+            channel: {
+              id: 'rewound-non-member',
+              own_capabilities: ['read-events'],
+              type: 'messaging',
+            },
+            read: [readResponse],
+          } as unknown as ChannelAPIResponse);
+          client.hydrateChannels([nonMemberResponse]);
+
+          await offlineDb.handleChannelRewoundEvent({
+            event: rewoundEvent(nonMemberResponse.channel.cid),
+          });
+
+          expect(offlineDb.deleteMessagesForChannelInRanges).toHaveBeenCalled();
+          expect(offlineDb.upsertReads).not.toHaveBeenCalled();
         });
 
         it("keeps the channel's unsent messages, which the rewind keeps in memory", async () => {
@@ -2865,14 +2930,42 @@ describe('OfflineSupportApi', () => {
             expect(result).toEqual(['read']);
           });
 
-          it('is a no-op when the channel has read events enabled', async () => {
+          it('routes to handleRead for a non-member (read events on, no mark-read) when localUnreadCountEnabled is on', async () => {
+            client.config.setConfig('channel', {
+              readEvents: { localUnreadCountEnabled: true },
+            });
+            const nonMemberResponse = generateChannel({
+              channel: {
+                id: 'non-member-read-locally',
+                own_capabilities: ['read-events'],
+                type: 'messaging',
+              },
+            } as unknown as ChannelAPIResponse);
+            client.hydrateChannels([nonMemberResponse]);
+            const event = {
+              ...dummyEvent,
+              type: 'message.read_locally',
+              cid: nonMemberResponse.channel.cid,
+            } as Event;
+
+            const result = await offlineDb.handleEvent({ event });
+
+            expect(offlineDb.handleRead).toHaveBeenCalledWith({
+              event,
+              unreadMessages: 0,
+              execute: true,
+            });
+            expect(result).toEqual(['read']);
+          });
+
+          it('is a no-op when the user can mark the channel read', async () => {
             client.config.setConfig('channel', {
               readEvents: { localUnreadCountEnabled: true },
             });
             const readEventsResponse = generateChannel({
               channel: {
                 id: 'read-events-on',
-                own_capabilities: ['read-events'],
+                own_capabilities: ['read-events', 'mark-read' as ChannelOwnCapability],
                 type: 'messaging',
               },
             } as ChannelAPIResponse);

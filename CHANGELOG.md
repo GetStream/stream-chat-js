@@ -1,3 +1,28 @@
+## [10.8.1](https://github.com/GetStream/stream-chat-js/compare/v10.8.0...v10.8.1) (2026-12-22)
+
+### Bug Fixes
+
+* **build:** keep static class blocks out of the bundles ([#2081](https://github.com/GetStream/stream-chat-js/issues/2081)) ([9e5aa51](https://github.com/GetStream/stream-chat-js/commit/9e5aa51f2eb10ee30d248b470b618c53577411f9)), closes [#2077](https://github.com/GetStream/stream-chat-js/issues/2077)
+
+## [10.8.0](https://github.com/GetStream/stream-chat-js/compare/v10.7.0...v10.8.0) (2026-12-22)
+
+### Bug Fixes
+
+* **pagination:** say which list a failed jump to a message comes from ([#2072](https://github.com/GetStream/stream-chat-js/issues/2072)) ([2a7cded](https://github.com/GetStream/stream-chat-js/commit/2a7cded4bfae68b8c99a027f60a880246524813a)), closes [GetStream/stream-chat-react#3537](https://github.com/GetStream/stream-chat-react/issues/3537)
+* revert an edit rejected because the edit window passed ([#2080](https://github.com/GetStream/stream-chat-js/issues/2080)) ([51e8428](https://github.com/GetStream/stream-chat-js/commit/51e8428b5e6569c68c82cc23ecc3ad8f0d675006))
+* skip receipt requests from non-members and reset the delivery reporter on disconnect ([#2061](https://github.com/GetStream/stream-chat-js/issues/2061)) ([d15c85a](https://github.com/GetStream/stream-chat-js/commit/d15c85adb971328160fcc3a5fef6c3f6aa56285f))
+
+### Features
+
+* **channel:** gate own read state and delivery reports on mark-read and mark-delivered capabilities ([#2078](https://github.com/GetStream/stream-chat-js/issues/2078)) ([c9ac5b1](https://github.com/GetStream/stream-chat-js/commit/c9ac5b16c3a23a0bb849762a9c917a39a42b6305))
+* **channel:** remove rewound messages from channels, threads and the offline DB (AI-3204) ([#2052](https://github.com/GetStream/stream-chat-js/issues/2052)) ([3162af0](https://github.com/GetStream/stream-chat-js/commit/3162af0c362fa58390dfad47d186d95e62ea9695)), closes [#2045](https://github.com/GetStream/stream-chat-js/issues/2045) [GetStream/stream-chat-react-native#4045](https://github.com/GetStream/stream-chat-react-native/issues/4045) [#2045](https://github.com/GetStream/stream-chat-js/issues/2045)
+* collection references on messages ([#2074](https://github.com/GetStream/stream-chat-js/issues/2074)) ([a3de50f](https://github.com/GetStream/stream-chat-js/commit/a3de50f404bcc1c5507ae63c60e61b8605ae502e))
+* **search:** add UnifiedSearch for people, channels and messages ([#2069](https://github.com/GetStream/stream-chat-js/issues/2069)) ([3f04d61](https://github.com/GetStream/stream-chat-js/commit/3f04d618a17d93eff0cfe1ad51cf9360174ae901))
+
+### Chores
+
+* **deps:** update Vite to 8.4.4 ([#2076](https://github.com/GetStream/stream-chat-js/issues/2076)) ([b916f48](https://github.com/GetStream/stream-chat-js/commit/b916f485a620dab17f5300f88a5eed66b226cb36))
+
 ## [10.7.0](https://github.com/GetStream/stream-chat-js/compare/v10.6.0...v10.7.0) (2026-12-16)
 
 ### Bug Fixes

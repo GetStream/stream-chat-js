@@ -62,7 +62,6 @@
     "@vitest/coverage-v8": "^4.1.10",
     "concurrently": "^9.2.1",
     "conventional-changelog-conventionalcommits": "^9.3.1",
-    "esbuild": "^0.28.2",
     "eslint": "^9.39.4",
     "eslint-plugin-import": "^2.32.0",
     "eslint-plugin-jsdoc": "^63.0.7",
@@ -75,12 +74,13 @@
     "sinon": "^12.0.1",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.59.4",
+    "vite": "^8.4.4",
     "vitest": "^4.1.10",
     "yaml": "^2.8.4"
   },
   "scripts": {
-    "build": "rm -rf dist && concurrently 'tsc' './scripts/bundle.mts' && yarn run types:dist",
-    "start": "concurrently 'tsc --watch' './scripts/bundle.mts --watch'",
+    "build": "rm -rf dist && concurrently 'tsc' 'vite build' && yarn run types:dist",
+    "start": "concurrently 'tsc --watch' 'vite build --watch --sourcemap inline'",
     "types": "tsc --noEmit && yarn run types:scripts && yarn run types:tests",
     "lint": "yarn run prettier && yarn run eslint",
     "lint-fix": "yarn run eslint-fix; yarn run prettier-fix",
@@ -109,9 +109,6 @@
   },
   "packageManager": "yarn@4.15.0",
   "dependenciesMeta": {
-    "esbuild": {
-      "built": true
-    },
     "husky": {
       "built": true
     }
