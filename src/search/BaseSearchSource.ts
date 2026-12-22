@@ -93,6 +93,13 @@ const DEFAULT_SEARCH_SOURCE_OPTIONS: Required<
   resetOnNewSearchQuery: true,
 } as const;
 
+/**
+ * How long loading more pauses after a failed query. A list that loads more by itself asks again
+ * right after the failure (its content changed) and would repeat the request; a later scroll loads
+ * the page.
+ */
+const LOAD_MORE_PAUSE_MS = 2000;
+
 /** An explicit `debounceMs` applies to both buckets. The 500/300 defaults apply only without it. */
 const resolveDebounceOptions = ({
   debounceMs,
@@ -120,6 +127,7 @@ abstract class BaseSearchSourceBase<
   protected longQueryDebounceMs!: number;
   protected shortQueryMaxLength!: number;
   protected searchDebounced!: DebouncedFunc<(searchString?: string) => R>;
+  private lastQueryFailedAt = 0;
   abstract readonly type: SearchSourceType;
 
   protected constructor(options?: SearchSourceOptions) {
@@ -176,16 +184,24 @@ abstract class BaseSearchSourceBase<
   /**
    * Schedules a query for `searchQuery` after the typing pause, or without it, loads the next page
    * of the current query. Loading more does nothing during the pause, so it can neither send the
-   * old text nor replace the new one.
+   * old text nor replace the new one, and for 2 seconds after a failed query. A "Try again" button
+   * calls `executeQuery()`, which retries at once.
    */
   search = (searchQuery?: string) => {
     if (typeof searchQuery === 'undefined') {
-      if (this.isQueryScheduled) return undefined;
+      if (!this.canLoadMore()) return undefined;
     } else if (!this.isQueryScheduled) {
       this.state.partialNext({ isQueryScheduled: true });
     }
     return this.searchDebounced(searchQuery);
   };
+
+  /** Whether `search()` without a text loads the next page now, see {@link LOAD_MORE_PAUSE_MS}. */
+  protected canLoadMore() {
+    const failedRecently =
+      !!this.lastQueryError && Date.now() - this.lastQueryFailedAt < LOAD_MORE_PAUSE_MS;
+    return !this.isQueryScheduled && !failedRecently;
+  }
 
   /**
    * Whether the source searches this text: a non-empty text, or the empty one too with
@@ -204,9 +220,10 @@ abstract class BaseSearchSourceBase<
   }
 
   /**
-   * Whether a new query can fix this error. For an API error, when its code is retryable or the
-   * request got no answer (offline, a network failure); for any other error, always. After an error
-   * that isn't retryable, loading more stops.
+   * Whether a new query can fix this error, so a UI offers "Try again". For an API error, when its
+   * code is retryable or the request got no answer (offline, a network failure); for any other error,
+   * always. After an error that isn't retryable, loading more stops; after a retryable one it only
+   * pauses (see `search()`).
    *
    * @param error - The error a query failed with.
    */
@@ -363,6 +380,19 @@ abstract class BaseSearchSourceBase<
     }
   }
 
+  /** Stores a failed query's error, and pauses or stops loading more. */
+  protected updateErrorStateFromQuery(
+    error: Error,
+    stateUpdate: Partial<SearchSourceState<T>>,
+  ) {
+    stateUpdate.lastQueryError = error;
+    if (!this.isRetryableError(error)) stateUpdate.hasNext = false;
+
+    this.lastQueryFailedAt = Date.now();
+    // Loading more asked for while the page was loading would repeat it. A typed text stays.
+    if (!this.isQueryScheduled) this.searchDebounced.cancel();
+  }
+
   protected updatePaginationStateFromQuery(result: QueryReturnValue<T>) {
     const { items, next } = result;
 
@@ -439,10 +469,7 @@ export abstract class BaseSearchSource<T>
       this.updateWarningStateFromQuery(results, stateUpdate);
       stateUpdate.items = await this.filterQueryResults(items);
     } catch (e) {
-      stateUpdate.lastQueryError = e as Error;
-      if (!this.isRetryableError(e as Error)) {
-        stateUpdate.hasNext = false;
-      }
+      if (!signal.aborted) this.updateErrorStateFromQuery(e as Error, stateUpdate);
     } finally {
       // A newer query owns the state: publishing here would overwrite it with a stale result.
       if (!signal.aborted) {
@@ -488,10 +515,7 @@ export abstract class BaseSearchSourceSync<T>
       this.updateWarningStateFromQuery(results, stateUpdate);
       stateUpdate.items = this.filterQueryResults(items);
     } catch (e) {
-      stateUpdate.lastQueryError = e as Error;
-      if (!this.isRetryableError(e as Error)) {
-        stateUpdate.hasNext = false;
-      }
+      this.updateErrorStateFromQuery(e as Error, stateUpdate);
     } finally {
       this.state.next(this.getStateAfterQuery(stateUpdate, hasNewSearchQuery));
     }

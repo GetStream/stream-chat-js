@@ -16,6 +16,7 @@ import { OfflineError } from '../../../src/offline-support/types';
 import { StreamAPIError } from '../../../src/types';
 
 const LONG_QUERY_DEBOUNCE_MS = 300;
+const LOAD_MORE_PAUSE_MS = 2000;
 
 type Item = { id: string };
 
@@ -248,6 +249,127 @@ describe('BaseSearchSource', () => {
       });
       sync.executeQuery('abc');
       expect(sync.hasNext).toBe(false);
+    });
+  });
+
+  describe('loading more after a failed query', () => {
+    let source: TestSearchSource;
+
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      source = new TestSearchSource({ pageSize: 2 });
+      source.activate();
+      source.queryMock.mockResolvedValueOnce({ items: page(2) });
+      await source.executeQuery('abc');
+      source.queryMock.mockClear();
+    });
+
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    const failNextPage = async (error: Error = networkError()) => {
+      source.queryMock.mockRejectedValueOnce(error);
+      await source.executeQuery();
+      source.queryMock.mockClear();
+    };
+
+    it.each([
+      ['offline', networkError()],
+      ['a rate limit', apiError(9, 429)],
+      ['a server error', apiError(-1, 500)],
+      ['an unknown error', new Error('boom')],
+      ['a final error', apiError(4, 400)],
+    ])('a list that loads more by itself does not repeat it (%s)', async (_, error) => {
+      source.queryMock.mockRejectedValue(error);
+      // at once on every change (while the page loads too), and after a throttled check
+      const unsubscribe = source.state.subscribe(() => {
+        source.search();
+        setTimeout(() => source.search(), 500);
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      unsubscribe();
+
+      expect(source.queryMock).toHaveBeenCalledTimes(1);
+      expect(source.items).toEqual(page(2));
+    });
+
+    it('loads more again once the pause is over', async () => {
+      await failNextPage();
+      source.queryMock.mockResolvedValue({ items: page(1, 'more') });
+
+      await vi.advanceTimersByTimeAsync(LOAD_MORE_PAUSE_MS - LONG_QUERY_DEBOUNCE_MS - 1);
+      source.search();
+      await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+      expect(source.queryMock).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(1);
+      source.search();
+      await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+      expect(source.items).toEqual([...page(2), ...page(1, 'more')]);
+      expect(source.lastQueryError).toBeUndefined();
+    });
+
+    it('retries at once with executeQuery()', async () => {
+      await failNextPage();
+      source.queryMock.mockResolvedValueOnce({ items: page(1, 'more') });
+      await source.executeQuery();
+      expect(source.items).toEqual([...page(2), ...page(1, 'more')]);
+    });
+
+    it('searches a new text during the pause', async () => {
+      await failNextPage();
+      source.queryMock.mockResolvedValueOnce({ items: page(1, 'new') });
+      source.search('abcd');
+      await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+      expect(source.items).toEqual(page(1, 'new'));
+    });
+
+    it('keeps a text typed while the page that failed was loading', async () => {
+      source.queryMock.mockImplementationOnce(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        throw networkError();
+      });
+      const failing = source.executeQuery();
+      source.search('abcd');
+      await vi.advanceTimersByTimeAsync(100);
+      await failing;
+      expect(isScheduled(source)).toBe(true);
+
+      source.queryMock.mockResolvedValueOnce({ items: page(1, 'new') });
+      await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+      expect(source.items).toEqual(page(1, 'new'));
+    });
+
+    it('resetState() ends the pause', async () => {
+      const list = new TestSearchSource({ allowEmptySearchString: true });
+      list.activate();
+      list.queryMock.mockRejectedValueOnce(networkError());
+      await list.executeQuery('');
+
+      list.queryMock.mockResolvedValueOnce({ items: page(1) });
+      list.resetStateAndActivate();
+      list.search();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(list.items).toEqual(page(1));
+    });
+
+    it('pauses the sync source too', async () => {
+      const sync = new TestSearchSourceSync({ pageSize: 2 });
+      sync.activate();
+      sync.queryMock.mockReturnValueOnce({ items: page(2) });
+      sync.executeQuery('abc');
+      sync.queryMock.mockClear().mockImplementation(() => {
+        throw new Error('boom');
+      });
+      const unsubscribe = sync.state.subscribe(() => {
+        setTimeout(() => sync.search(), 500);
+      });
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      unsubscribe();
+      expect(sync.queryMock).toHaveBeenCalledTimes(1);
     });
   });
 

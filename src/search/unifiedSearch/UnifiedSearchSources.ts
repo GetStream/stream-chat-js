@@ -52,11 +52,11 @@ abstract class UnifiedSearchSource<T> extends BaseSearchSource<T> {
 
   /**
    * Hands the text to the shared typing pause, or without text, loads this section's next page.
-   * Loading more does nothing during the pause.
+   * Loading more does nothing during the pause, and for a moment after a failed query.
    */
   search = (searchQuery?: string) => {
     if (typeof searchQuery === 'undefined') {
-      if (this.isQueryScheduled) return undefined;
+      if (!this.canLoadMore()) return undefined;
       return this.searchDebounced(undefined);
     }
     // a pending load-more would page the old text

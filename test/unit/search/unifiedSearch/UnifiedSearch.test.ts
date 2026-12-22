@@ -555,6 +555,7 @@ describe('UnifiedSearch', () => {
       ['a 429', apiError(9, 429), true],
       ['backend_timeout', undefined, true],
       ['a 500', apiError(-1, 500), true],
+      ['offline', new AxiosError('Network Error', AxiosError.ERR_NETWORK), true],
       ['a 400', apiError(4, 400), false],
       ['internal_error', undefined, false],
       ['unsupported', undefined, false],
@@ -584,6 +585,28 @@ describe('UnifiedSearch', () => {
         );
       },
     );
+
+    it('pauses loading more after a failed page, except for a retry', async () => {
+      const unifiedSearch = new UnifiedSearch(client);
+      controllerFor(unifiedSearch).search('ali');
+      searchAll.mockResolvedValueOnce(response(firstPage()));
+      await vi.advanceTimersByTimeAsync(LONG_PAUSE_MS);
+      searchAll.mockClear();
+
+      const { messages } = unifiedSearch;
+      searchAll.mockRejectedValue(
+        new AxiosError('Network Error', AxiosError.ERR_NETWORK),
+      );
+      const unsubscribe = messages.state.subscribe(() => {
+        messages.search();
+      });
+      await vi.advanceTimersByTimeAsync(30_000);
+      unsubscribe();
+      expect(searchAll).toHaveBeenCalledTimes(1);
+
+      await messages.executeQuery();
+      expect(searchAll).toHaveBeenCalledTimes(2);
+    });
 
     it('does not send a rejected cursor again', async () => {
       const unifiedSearch = new UnifiedSearch(client);
