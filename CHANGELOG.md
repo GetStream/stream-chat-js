@@ -1,3 +1,9 @@
+## [10.8.1](https://github.com/GetStream/stream-chat-js/compare/v10.8.0...v10.8.1) (2026-12-22)
+
+### Bug Fixes
+
+* **build:** keep static class blocks out of the bundles ([#2081](https://github.com/GetStream/stream-chat-js/issues/2081)) ([9e5aa51](https://github.com/GetStream/stream-chat-js/commit/9e5aa51f2eb10ee30d248b470b618c53577411f9)), closes [#2077](https://github.com/GetStream/stream-chat-js/issues/2077)
+
 ## [10.8.0](https://github.com/GetStream/stream-chat-js/compare/v10.7.0...v10.8.0) (2026-12-22)
 
 ### Bug Fixes
