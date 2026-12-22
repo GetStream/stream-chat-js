@@ -21,6 +21,7 @@ const SERVER_OWNED_FIELDS: ReadonlySet<string> = new Set([
 
 const COMPOSER_CONTENT_FIELD_NAMES = [
   'attachments',
+  'collection_refs',
   'custom',
   'mentioned_channel',
   'mentioned_group_ids',

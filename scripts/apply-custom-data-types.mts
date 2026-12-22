@@ -73,6 +73,9 @@ const CUSTOM_DATA_MAPPING: Record<string, string> = {
   PollResponseData: 'CustomPollData',
   UpdatePollRequest: 'CustomPollData',
 
+  // CustomCollectionData
+  EnrichedCollectionResponse: 'CustomCollectionData',
+
   // CustomPollOptionData
   CreatePollOptionRequest: 'CustomPollOptionData',
   PollOptionInput: 'CustomPollOptionData',

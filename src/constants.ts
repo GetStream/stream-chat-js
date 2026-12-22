@@ -12,6 +12,7 @@ export const RESERVED_UPDATED_MESSAGE_FIELDS = Object.freeze({
   updated_at: true,
   command: true,
   // Enriched by the back-end
+  collections: true,
   mentioned_groups: true,
   mentioned_users: true,
   quoted_message: true,

@@ -120,6 +120,8 @@ export type MessageComposerState = {
   id: string;
   draftId: string | null;
   pollId: string | null;
+  /** References to collections (`name:id`) the message carries; the server resolves them on read. */
+  collectionRefs: string[];
   quotedMessage: LocalMessage | null;
   showReplyInChannel: boolean;
   /** Baseline of the message being edited, unchanged during the session (for restore or cancel). */
@@ -175,6 +177,7 @@ const initState = (
 ): MessageComposerState => {
   if (!composition) {
     return {
+      collectionRefs: [],
       draftId: null,
       id: MessageComposer.generateId(),
       pollId: null,
@@ -186,10 +189,14 @@ const initState = (
   }
 
   if (compositionIsScheduledMessage(composition)) {
-    const { poll_id: pollId = null, show_in_channel: showReplyInChannel = false } =
-      composition.message;
+    const {
+      collection_refs: collectionRefs = [],
+      poll_id: pollId = null,
+      show_in_channel: showReplyInChannel = false,
+    } = composition.message;
 
     return {
+      collectionRefs,
       draftId: null,
       id: MessageComposer.generateId(),
       pollId,
@@ -216,6 +223,7 @@ const initState = (
   }
 
   return {
+    collectionRefs: message.collection_refs ?? [],
     draftId,
     id,
     pollId: message.poll_id ?? null,
@@ -440,6 +448,10 @@ export class MessageComposer extends WithSubscriptions {
     return this.state.getLatestValue().pollId;
   }
 
+  get collectionRefs() {
+    return this.state.getLatestValue().collectionRefs;
+  }
+
   get showReplyInChannel() {
     return this.state.getLatestValue().showReplyInChannel;
   }
@@ -536,7 +548,8 @@ export class MessageComposer extends WithSubscriptions {
         this.textComposer.activeCommandIsContent ||
         hasAttachmentContent ||
         this.pollId ||
-        this.locationComposer.validLocation
+        this.locationComposer.validLocation ||
+        this.collectionRefs.length
       );
     }
 
@@ -546,7 +559,8 @@ export class MessageComposer extends WithSubscriptions {
           this.textComposer.activeCommandIsContent ||
           this.attachmentManager.attachments.some(isSendableAttachment))) ||
       this.pollId ||
-      !!this.locationComposer.validLocation
+      !!this.locationComposer.validLocation ||
+      this.collectionRefs.length
     );
   }
 
@@ -560,7 +574,8 @@ export class MessageComposer extends WithSubscriptions {
       !this.textComposer.activeCommandIsContent &&
       !this.attachmentManager.attachments.length &&
       !this.pollId &&
-      !this.locationComposer.validLocation
+      !this.locationComposer.validLocation &&
+      !this.collectionRefs.length
     );
   }
 
@@ -752,8 +767,14 @@ export class MessageComposer extends WithSubscriptions {
     target.locationComposer.takeOver(this.locationComposer);
     target.pollComposer.takeOver(this.pollComposer);
     target.customDataManager.takeOver(this.customDataManager);
-    const { pollId, quotedMessage, showReplyInChannel } = this.state.getLatestValue();
-    target.state.partialNext({ pollId, quotedMessage, showReplyInChannel });
+    const { collectionRefs, pollId, quotedMessage, showReplyInChannel } =
+      this.state.getLatestValue();
+    target.state.partialNext({
+      collectionRefs,
+      pollId,
+      quotedMessage,
+      showReplyInChannel,
+    });
     this.clear();
   };
 
@@ -1046,12 +1067,35 @@ export class MessageComposer extends WithSubscriptions {
     }
   };
 
+  /**
+   * Sets the collection references (`name:id`) the message carries, without duplicates.
+   * The server resolves them into the message's `collections` on every read.
+   */
+  setCollectionRefs = (collectionRefs: string[]) => {
+    this.state.partialNext({ collectionRefs: [...new Set(collectionRefs)] });
+  };
+
+  /** Adds a collection reference (`name:id`) at the end; does nothing when it is already there. */
+  addCollectionRef = (collectionRef: string) => {
+    if (this.collectionRefs.includes(collectionRef)) return;
+    this.setCollectionRefs([...this.collectionRefs, collectionRef]);
+  };
+
+  /** Removes a collection reference (`name:id`); does nothing when it is not there. */
+  removeCollectionRef = (collectionRef: string) => {
+    if (!this.collectionRefs.includes(collectionRef)) return;
+    this.setCollectionRefs(this.collectionRefs.filter((ref) => ref !== collectionRef));
+  };
+
   toggleShowReplyInChannel = () => {
     this.state.partialNext({ showReplyInChannel: !this.showReplyInChannel });
   };
 
   clear = () => {
+    // The quote and the references are cleared before `initState` drops the draft id, so a draft
+    // that held only them is still deleted.
     this.setQuotedMessage(null);
+    this.setCollectionRefs([]);
     this.initState();
   };
 

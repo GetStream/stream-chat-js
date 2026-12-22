@@ -496,6 +496,8 @@ export const localMessageToNewMessagePayload = (
     // Text-related fields that are not sent as-is (`mentioned_users` goes out as IDs)
     command: _command,
     html: _html,
+    // Resolved by the server from `collection_refs` on every read
+    collections: _collections,
     i18n: _i18n,
     mentioned_groups: _mentioned_groups,
     quoted_message: _quoted_message,
