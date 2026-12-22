@@ -127,10 +127,10 @@ export const channelCanScheduleMessages = (channel?: Channel) => {
   );
 };
 
-/** Whether read events are off and the channel keeps a client-local unread count. */
+/** Whether the user has no own read state and the channel keeps a local unread count. */
 export const channelTracksReadLocally = (channel?: Channel) =>
   !!channel &&
-  !channel.readEventsEnabled &&
+  !channel.markReadEnabled &&
   channel.config.readEvents.localUnreadCountEnabled;
 
 /** A random retry delay in milliseconds that grows with `numberOfFailures`. */
