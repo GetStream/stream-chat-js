@@ -1,4 +1,5 @@
 import { CORE_NOTIFICATION_TYPE } from '../notifications';
+import { isMessageWindowExpiredError, parseError } from '../errors';
 import type { CoreNotificationType, NotificationOptions } from '../notifications';
 import { AttachmentManager } from './attachmentManager';
 import { isResolvableUpload, isSendableAttachment } from './attachmentIdentity';
@@ -1336,11 +1337,19 @@ export class MessageComposer extends WithSubscriptions {
       return 'sent';
     } catch (error) {
       // As in `send`: nothing is restored.
-      this.reportSubmitFailure(
-        CORE_NOTIFICATION_TYPE.messageUpdateFailed,
-        'Edit message request failed',
-        error,
-      );
+      if (isMessageWindowExpiredError(parseError(error))) {
+        this.reportSubmitFailure(
+          CORE_NOTIFICATION_TYPE.messageUpdateWindowExpired,
+          'This message can no longer be edited',
+          error,
+        );
+      } else {
+        this.reportSubmitFailure(
+          CORE_NOTIFICATION_TYPE.messageUpdateFailed,
+          'Edit message request failed',
+          error,
+        );
+      }
       return 'failed';
     }
   };

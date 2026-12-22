@@ -1,5 +1,5 @@
 import type { DeleteMessageOptions, LocalMessage, MessageResponse } from '../types';
-import { isAlreadyExistsError, parseError } from '../errors';
+import { isAlreadyExistsError, isMessageWindowExpiredError, parseError } from '../errors';
 import { formatMessage } from '../utils';
 import { nowNs } from '../utils/time';
 import type { QueueableType } from '../offline-support';
@@ -57,12 +57,15 @@ const PENDING_WHEN_QUEUED: Record<OperationKind, readonly QueueableType[]> = {
  * to do with the answer or the failure.
  *
  * - send / retry: `sending`, then `failed` on failure, with a `failed` write-ahead to the offline DB.
- * - update: applied and persisted, never reverted (that would destroy the user's text). A definitive
- *   rejection marks the message `failed` and keeps the edit; a queued failure is pending, not failed.
+ * - update: applied and persisted. A definitive rejection marks the message `failed` and keeps the
+ *   edit; a queued failure is pending, not failed. A rejection because the edit window has passed
+ *   restores the copy from before the edit instead, since no retry can succeed. For a retried edit
+ *   that is the copy from before its first failure.
  * - delete: marked `deleted` (removed for a hard delete), reverted on a definitive rejection.
  */
 export class MessageOperationStatePolicy {
   private ctx: MessageOperationStatePolicyContext;
+  private readonly originalOfFailedEdit = new WeakMap<LocalMessage, LocalMessage>();
 
   constructor(ctx: MessageOperationStatePolicyContext) {
     this.ctx = ctx;
@@ -254,12 +257,20 @@ export class MessageOperationStatePolicy {
       (await this.ctx.isQueued(messageId, pendingTaskTypes));
 
     if (kind === 'delete') {
-      if (!queued) this.revertDelete({ messageId, optimistic, options });
+      if (!queued) this.revert({ messageId, optimistic, options });
       return false;
     }
 
     if (kind === 'update') {
       if (queued) return false;
+      const previous = optimistic?.previous;
+      const original = previous && (this.originalOfFailedEdit.get(previous) ?? previous);
+      if (isMessageWindowExpiredError(parsed) && original?.status !== 'failed') {
+        if (original && optimistic?.applied)
+          this.originalOfFailedEdit.set(optimistic.applied, original);
+        this.revert({ messageId, optimistic: { ...optimistic, previous: original } });
+        return false;
+      }
       // The edit is kept and the failure recorded on it; `MessageOperations.retry` replays it as an
       // edit.
       const failed: LocalMessage = {
@@ -267,6 +278,7 @@ export class MessageOperationStatePolicy {
         error: parsed,
         status: 'failed',
       };
+      if (original) this.originalOfFailedEdit.set(failed, original);
       this.ctx.ingest(failed);
       this.ctx.persist(failed);
       return false;
@@ -286,7 +298,7 @@ export class MessageOperationStatePolicy {
     return unhandledKind(kind);
   }
 
-  private revertDelete<K extends OperationKind>({
+  private revert<K extends OperationKind>({
     messageId,
     optimistic,
     options,

@@ -1133,6 +1133,151 @@ describe('MessageOperations — optimistic lifecycle', () => {
       expect(lastPersisted()?.status).toBe('failed');
     });
 
+    it('restores the previous copy when the edit window has passed', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { handlers, lastPersisted, ops, store } = harness({ seed });
+
+      handlers.update = async () => {
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.update({ localMessage: { ...seed, text: 'after' } }));
+
+      expect(store.get('m1')).toBe(seed);
+      expect(lastPersisted()).toBe(seed);
+    });
+
+    it('restores the previous copy when the edit window passes while an attachment uploads', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { context, handlers, lastPersisted, ops, store } = harness({ seed });
+      const uploaded = [{ image_url: 'https://cdn.example.com/a.jpg', type: 'image' }];
+      context.settlePendingUploads = async () => ({ attachments: uploaded });
+
+      let attachmentsInFlight: LocalMessage['attachments'];
+      handlers.update = async () => {
+        attachmentsInFlight = store.get('m1')?.attachments;
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(
+        ops.update({
+          localMessage: { ...seed, attachments: [{ type: 'image' }], text: 'after' },
+        }),
+      );
+
+      expect(attachmentsInFlight).toBe(uploaded);
+      expect(store.get('m1')).toBe(seed);
+      expect(lastPersisted()).toBe(seed);
+    });
+
+    it('restores the original copy when a failed edit is retried after the edit window', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { handlers, lastPersisted, ops, store } = harness({ seed });
+      const heldMessage = () => store.get('m1') as LocalMessage;
+
+      handlers.update = async () => {
+        throw new Error('Network Error');
+      };
+      await rejects(ops.update({ localMessage: { ...seed, text: 'after' } }));
+      await rejects(ops.retry({ localMessage: heldMessage() }));
+      expect(heldMessage()).toMatchObject({ status: 'failed', text: 'after' });
+
+      handlers.update = async () => {
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.retry({ localMessage: heldMessage() }));
+
+      expect(heldMessage()).toBe(seed);
+      expect(lastPersisted()).toBe(seed);
+    });
+
+    it('keeps a retried edit failed after the edit window when its original copy is unknown', async () => {
+      const seed = makeLocalMessage({
+        id: 'm1',
+        message_text_updated_at: nowNs(),
+        status: 'failed',
+        text: 'after',
+      });
+      const { handlers, ops, store } = harness({ seed });
+
+      handlers.update = async () => {
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.retry({ localMessage: seed }));
+
+      expect(store.get('m1')).toMatchObject({
+        error: { code: 142 },
+        status: 'failed',
+        text: 'after',
+      });
+    });
+
+    it.each([
+      ['first', [0, 1]],
+      ['second', [1, 0]],
+    ])(
+      'restores the original copy when two edits are rejected after the edit window, the %s one first',
+      async (_, rejectionOrder) => {
+        const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+        const { handlers, lastPersisted, ops, store } = harness({ seed });
+
+        const rejectRequest: Array<(error: Error) => void> = [];
+        handlers.update = () =>
+          new Promise((_resolve, reject) => {
+            rejectRequest.push(reject);
+          });
+        const edits = [
+          ops.update({ localMessage: { ...seed, text: 'one' } }),
+          ops.update({ localMessage: { ...seed, text: 'two' } }),
+        ];
+        await vi.waitFor(() => expect(rejectRequest).toHaveLength(2));
+
+        for (const index of rejectionOrder) {
+          rejectRequest[index](
+            Object.assign(new Error('This message can no longer be edited'), {
+              code: 142,
+              status: 403,
+            }),
+          );
+          await rejects(edits[index]);
+        }
+
+        expect(store.get('m1')).toBe(seed);
+        expect(lastPersisted()).toBe(seed);
+      },
+    );
+
+    it('does not restore over a fresher copy when the edit window has passed', async () => {
+      const seed = makeLocalMessage({ id: 'm1', status: 'received', text: 'before' });
+      const { handlers, ops, store } = harness({ seed });
+
+      const fresher = makeLocalMessage({
+        id: 'm1',
+        status: 'received',
+        text: 'from websocket',
+      });
+      handlers.update = async () => {
+        store.set('m1', fresher);
+        throw Object.assign(new Error('This message can no longer be edited'), {
+          code: 142,
+          status: 403,
+        });
+      };
+      await rejects(ops.update({ localMessage: { ...seed, text: 'after' } }));
+
+      expect(store.get('m1')).toBe(fresher);
+    });
+
     // A failed edit is a message the server already has: resending it is rejected as a duplicate,
     // which the send path takes for a delivered send, showing text the server never saved.
     it('replays a failed edit as an edit when it is retried', async () => {

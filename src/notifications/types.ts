@@ -38,6 +38,8 @@ export const CORE_NOTIFICATION_TYPE = {
   messageTranscribeFailed: 'api:message:transcribe:failed',
   /** The edit is kept on the message, marked failed. */
   messageUpdateFailed: 'api:message:update:failed',
+  /** The edit window had passed, so the message is back to its previous copy. */
+  messageUpdateWindowExpired: 'api:message:update:window-expired',
   pollCastVoteLimit: 'validation:poll:castVote:limit',
   pollCreateFailed: 'api:poll:create:failed',
   scheduledMessageBlocked: 'validation:scheduled-message:blocked',
