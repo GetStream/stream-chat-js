@@ -4,6 +4,7 @@ export { MessageIntervalPaginator } from './MessageIntervalPaginator';
 export * from './MessagePaginator';
 export * from './MessageMarkPaginator';
 export * from './PinnedMessagePaginator';
+export * from './PollVotesPaginator';
 export * from './ReminderPaginator';
 export * from './ScheduledMessagePaginator';
 export * from './UserGroupPaginator';

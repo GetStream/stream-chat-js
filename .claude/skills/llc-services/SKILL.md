@@ -44,6 +44,7 @@ Who holds what, as the code builds it on master. Each node is a property on its 
         - `messageComposer`, `messageOperations`, `config`: as on `Channel`, for replies.
     - `paginator` (`ThreadPaginator`): the thread list.
   - `polls` (`PollManager`): a cache of `Poll`s by id; each `Poll` has its state and its optimistic votes.
+    - its registered vote lists (`PollVotesPaginator`): a poll's comments or one option's voters, created and registered by `client.polls.createAnswersPaginator()` / `createOptionVotesPaginator()` and kept live from vote events until the returned `unregister()`.
   - `reminders` (`ReminderManager`): `Reminder`s by message id, their timers, and `paginator` (`ReminderPaginator`).
   - `notifications` (`NotificationManager`): notices for the UI (errors, warnings).
   - `moderation` (`Moderation`): the moderation requests.
@@ -168,6 +169,7 @@ Owns a list's loaded items as **intervals** (the terms are defined in the class 
 | `MessagePaginator` | a channel's messages, a thread's replies | `client.messageStore` | `Channel`, `Thread` |
 | `PinnedMessagePaginator` | a channel's pinned messages | `client.messageStore` | `Channel` |
 | `ThreadPaginator` | the thread list (server order) | `ThreadManager`'s private thread store | `ThreadManager` |
+| `PollVotesPaginator` | a poll's comments or one option's voters (`queryPollVotes`), tailward only | private | the UI; created and registered by `PollManager` |
 | `ReminderPaginator` | reminders; `filters` / `sort` setters reset it | private | `ReminderManager` |
 | `UserGroupPaginator` | user groups | private | exported only |
 
@@ -208,7 +210,7 @@ One canonical `T` per id, shared by holders linked per id. Links are the referen
 | `client.messageStore` (`EntityStore<LocalMessage>`) | `StreamChat` | every message paginator of every channel and thread; written by `messageOperations`, reaction helpers, offline replay |
 | `client.channelManager.channelStore` (`@internal`) | `ChannelManager` | `ChannelPaginator`s (links); the composer cache, threads and search sources (claims) |
 | `ThreadManager`'s thread store (private) | `ThreadManager` | `ThreadPaginator` and opened threads |
-| private per-paginator stores | `ReminderPaginator`, `UserGroupPaginator` | the paginator itself |
+| private per-paginator stores | `PollVotesPaginator`, `ReminderPaginator`, `UserGroupPaginator` | the paginator itself |
 
 A store whose entities appear in several lists lives on `StreamChat` (or on the manager that owns the entity, like the channel store).
 
