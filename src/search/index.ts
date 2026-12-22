@@ -5,3 +5,6 @@ export * from './UserSearchSource';
 export * from './ChannelSearchSource';
 export * from './MessageSearchSource';
 export * from './types';
+export { getSearchSourceStatus, getSearchStatus } from './searchStatus';
+export type { SearchSourceStatus, SearchStatus } from './searchStatus';
+export * from './unifiedSearch';
