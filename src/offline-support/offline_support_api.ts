@@ -419,11 +419,10 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
         if (cid && client.user && client.user.id !== user?.id) {
           const userId = client.user.id;
           const channel = client.channelManager.get(cid);
-          // Persists the read state for channels that track reads server-side, and for
-          // read-events-disabled channels with a local unread count (their `state.read[userId]`
-          // can be absent).
+          // Persists read state when the user has it, or keeps a local unread count (then
+          // `state.read[userId]` can be absent).
           const tracksReadLocally = channelTracksReadLocally(channel);
-          if (channel && (channel.readEventsEnabled || tracksReadLocally)) {
+          if (channel && (channel.markReadEnabled || tracksReadLocally)) {
             const ownReads = channel.state.read[userId];
             const unreadCount = channel.countUnread();
             const upsertReadsQueries = await this.upsertReads({
@@ -959,7 +958,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
       const userId = ownUser.id;
       const activeChannel = this.client.channelManager.get(cid);
       const tracksReadLocally = channelTracksReadLocally(activeChannel);
-      if (activeChannel && (activeChannel.readEventsEnabled || tracksReadLocally)) {
+      if (activeChannel && (activeChannel.markReadEnabled || tracksReadLocally)) {
         const ownReads = activeChannel.state.read[userId];
 
         let unreadCount = 0;
@@ -1043,7 +1042,7 @@ export abstract class AbstractOfflineDB implements OfflineDBApi {
     const activeChannel = this.client.channelManager.get(cid);
     const tracksReadLocally = channelTracksReadLocally(activeChannel);
     const ownRead = ownUser && activeChannel?.state.read[ownUser.id];
-    if (ownUser && ownRead && (activeChannel.readEventsEnabled || tracksReadLocally)) {
+    if (ownUser && ownRead && (activeChannel.markReadEnabled || tracksReadLocally)) {
       queries = [
         ...queries,
         ...(await this.upsertReads({

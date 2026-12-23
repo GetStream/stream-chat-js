@@ -42,6 +42,7 @@ export const APIErrorCodes: Record<string, { name: string; retryable: boolean }>
   '122': { name: 'ScheduledMessageConflictError', retryable: false },
   '123': { name: 'ScheduledMessageAlreadySentError', retryable: false },
   '124': { name: 'ScheduledMessageCanceledError', retryable: false },
+  '142': { name: 'MessageWindowExpiredError', retryable: false },
 };
 
 export type APIError = Error & {
@@ -110,7 +111,7 @@ export function isErrorResponse(
  * cancel it), or the offline layer refused to send it. An error thrown by anything else, such as an
  * integrator's own request handler, is not one, even though it carries no response either.
  */
-const isTransportFailure = (error: unknown) =>
+export const isTransportFailure = (error: unknown) =>
   error instanceof OfflineError ||
   (isAxiosError(error) && !error.response && !isCancel(error));
 
@@ -130,3 +131,10 @@ export const parseError = (error: unknown): StreamAPIError => {
 /** Whether the server rejected a send because a message with that ID already exists. */
 export const isAlreadyExistsError = (error: unknown, parsed: StreamAPIError) =>
   parsed.code === 4 && error instanceof Error && error.message.includes('already exists');
+
+/**
+ * Whether the server rejected an edit or a delete because the channel type's
+ * `message_edit_window` / `message_delete_window` for the author's own message has passed.
+ */
+export const isMessageWindowExpiredError = (parsed: StreamAPIError) =>
+  APIErrorCodes[`${parsed.code}`]?.name === 'MessageWindowExpiredError';

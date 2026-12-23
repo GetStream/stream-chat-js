@@ -109,6 +109,28 @@ describe('search source dynamic debounce', () => {
     expect(channel.queryMembers).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the new text when a load-more arrives during the typing pause', async () => {
+    vi.spyOn(channel, 'queryMembers').mockResolvedValue(
+      membersResponse(
+        Array.from({ length: 10 }, (_, index) => createChannelMember(`user-${index}`)),
+      ),
+    );
+
+    source.search('abc');
+    await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+    expect(channel.queryMembers).toHaveBeenCalledTimes(1);
+
+    source.search('abcd');
+    // a scroll to the list's end during the pause: ignored rather than replacing the new text
+    source.search();
+    expect(source.state.getLatestValue().isQueryScheduled).toBe(true);
+    await vi.advanceTimersByTimeAsync(LONG_QUERY_DEBOUNCE_MS);
+
+    expect(channel.queryMembers).toHaveBeenCalledTimes(2);
+    expect(source.searchQuery).toBe('abcd');
+    expect(source.state.getLatestValue().isQueryScheduled).toBeFalsy();
+  });
+
   describe('configuration', () => {
     it('honours custom debounce intervals and threshold', async () => {
       const configured = new ChannelMemberSearchSource(channel, {

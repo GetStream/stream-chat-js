@@ -127,10 +127,10 @@ export const channelCanScheduleMessages = (channel?: Channel) => {
   );
 };
 
-/** Whether read events are off and the channel keeps a client-local unread count. */
+/** Whether the user has no own read state and the channel keeps a local unread count. */
 export const channelTracksReadLocally = (channel?: Channel) =>
   !!channel &&
-  !channel.readEventsEnabled &&
+  !channel.markReadEnabled &&
   channel.config.readEvents.localUnreadCountEnabled;
 
 /** A random retry delay in milliseconds that grows with `numberOfFailures`. */
@@ -496,6 +496,8 @@ export const localMessageToNewMessagePayload = (
     // Text-related fields that are not sent as-is (`mentioned_users` goes out as IDs)
     command: _command,
     html: _html,
+    // Resolved by the server from `collection_refs` on every read
+    collections: _collections,
     i18n: _i18n,
     mentioned_groups: _mentioned_groups,
     quoted_message: _quoted_message,

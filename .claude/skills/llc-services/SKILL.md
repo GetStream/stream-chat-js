@@ -44,6 +44,7 @@ Who holds what, as the code builds it on master. Each node is a property on its 
         - `messageComposer`, `messageOperations`, `config`: as on `Channel`, for replies.
     - `paginator` (`ThreadPaginator`): the thread list.
   - `polls` (`PollManager`): a cache of `Poll`s by id; each `Poll` has its state and its optimistic votes.
+    - its registered vote lists (`PollVotesPaginator`): a poll's comments or one option's voters, created and registered by `client.polls.createAnswersPaginator()` / `createOptionVotesPaginator()` and kept live from vote events until the returned `unregister()`.
   - `reminders` (`ReminderManager`): `Reminder`s by message id, their timers, and `paginator` (`ReminderPaginator`).
   - `notifications` (`NotificationManager`): notices for the UI (errors, warnings).
   - `moderation` (`Moderation`): the moderation requests.
@@ -92,6 +93,7 @@ A piece lives as long as its parent and uses the parent's routes:
 | Call an endpoint | the generated method on `StreamChat` (`ChatApi`) or `Channel` (`ChannelApi`) | `axiosInstance` calls or edits in `src/gen` |
 | Tell a final error from a transient one | `APIErrorCodes` + `isErrorRetryable()` / `isEphemeral()` (`errors.ts`); a feature's own code or reason as a named predicate next to them or in the feature's folder. A code missing from `APIErrorCodes` counts as final; `isEphemeral()` also counts an error with no response (offline, network) as transient, except a request the caller cancelled | status-code checks and retry loops in each caller |
 | Tell the user something failed | a failed message through `messageOperations` (`status: 'failed'` with `error`), `client.notifications.addError()` for composer, attachment-upload and jump-to-message failures, a paginator's `state.lastQueryError`. `MessageOperationStatePolicy` decides the failed state: a failed send or retry is marked `failed`, even when it is queued (an "already exists" error counts as success); a failed edit keeps the user's text and is marked `failed` unless the offline queue holds it (then it stays pending); a failed delete is reverted unless the offline queue holds it. Without an offline DB nothing is queued, so a network error ends the same way as a rejection. A paginator's failed query sets `state.lastQueryError` (not when offline support is on and items are loaded) and rejects only with `throwErrors`. An error from any other call (a plain `Channel` or `StreamChat` method) is thrown to the caller; the user sees it only if the integrator's code shows it | a feature-local error store or toast list |
+| Compare, order or deduplicate values | the utilities in "Comparing values" | `JSON.stringify` keys, chains of `!==` per field, new equality helpers |
 
 ## `StreamChat` (`client.ts`)
 
@@ -167,6 +169,7 @@ Owns a list's loaded items as **intervals** (the terms are defined in the class 
 | `MessagePaginator` | a channel's messages, a thread's replies | `client.messageStore` | `Channel`, `Thread` |
 | `PinnedMessagePaginator` | a channel's pinned messages | `client.messageStore` | `Channel` |
 | `ThreadPaginator` | the thread list (server order) | `ThreadManager`'s private thread store | `ThreadManager` |
+| `PollVotesPaginator` | a poll's comments or one option's voters (`queryPollVotes`), tailward only | private | the UI; created and registered by `PollManager` |
 | `ReminderPaginator` | reminders; `filters` / `sort` setters reset it | private | `ReminderManager` |
 | `UserGroupPaginator` | user groups | private | exported only |
 
@@ -207,7 +210,7 @@ One canonical `T` per id, shared by holders linked per id. Links are the referen
 | `client.messageStore` (`EntityStore<LocalMessage>`) | `StreamChat` | every message paginator of every channel and thread; written by `messageOperations`, reaction helpers, offline replay |
 | `client.channelManager.channelStore` (`@internal`) | `ChannelManager` | `ChannelPaginator`s (links); the composer cache, threads and search sources (claims) |
 | `ThreadManager`'s thread store (private) | `ThreadManager` | `ThreadPaginator` and opened threads |
-| private per-paginator stores | `ReminderPaginator`, `UserGroupPaginator` | the paginator itself |
+| private per-paginator stores | `PollVotesPaginator`, `ReminderPaginator`, `UserGroupPaginator` | the paginator itself |
 
 A store whose entities appear in several lists lives on `StreamChat` (or on the manager that owns the entity, like the channel store).
 
@@ -268,3 +271,22 @@ An SDK feature adds its middleware to the executor's default list in its constru
 ## Shared primitives
 
 `StateStore` semantics, `WithSubscriptions` (`registerSubscriptions` idempotent, `unregisterSubscriptions` returning `super`'s result; ref-counting is opt-in through `incrementRefCount()`), and `withoutConcurrency` / `withCancellation` are in `CLAUDE.md`, "State and subscription patterns" and "Concurrency primitives".
+
+## Comparing values
+
+Before writing a comparison, reuse one of these. Don't hand-roll one: no `JSON.stringify` keys, no chains of `!==` per field, no new `isSame…` helper.
+
+| To | Use | Where |
+| --- | --- | --- |
+| Tell whether two values are deeply equal | `isEqual(a, b)`. It is cycle-safe, compares Dates and RegExps by value, Sets and Maps by content, and other class instances by `===`. `NaN` equals `NaN`, but `null` and `undefined` differ | `utils/mergeWith/mergeWithCore.ts` |
+| Compare only some fields | `pickFields(obj, FIELDS)` on both sides, then `isEqual`. To drop fields instead, use `omitFields(obj, set)`. `ChannelPaginator`'s `hasPaginationQueryShapeChanged` compares query shapes this way | `utils.ts` |
+| Find what changed between two objects | `generateDiff(original, modified)`, which returns `null` when nothing was added or updated | `utils/mergeWith/mergeWithCore.ts` |
+| Order two primitives | `compare(a, b)`, which returns `-1`, `0` or `1` | `pagination/utility.normalization.ts` |
+| Compare values that may come in different forms (a `Date`, an ISO string, a nanosecond number, a numeric string) | `normalizeComparedValues(a, b)`, then `compare(n.a, n.b)`. For a single timestamp, `toEpochNanos()` | `pagination/utility.normalization.ts` |
+| Compare two arrays, ignoring order and duplicates | `arraysEqualAsSets(a, b)` | `pagination/utility.normalization.ts` |
+| Match user-typed text | `normalizeString()` (NFKC, lower case, trimmed) or `normalizeStringAccentInsensitive()` | `pagination/utility.normalization.ts` |
+| Order items by a server `sort` | `makeComparator({ sort })` | `pagination/sortCompiler.ts` |
+| Test an item against a server filter | `itemMatchesFilter()` | `pagination/filterCompiler.ts` |
+| Find an item, or where to insert it, in a sorted list | `binarySearch()`, `lowerBound()` or `findIndexInSortedArray()` | `pagination/sortCompiler.ts`, `pagination/utility.search.ts`, `utils.ts` |
+| Remove duplicates by a key | `uniqBy(array, keyOrFn)` | `utils.ts` |
+| Compare timestamps | They are `TimestampNS` numbers, so compare them with `<` and `===`. Convert with `dateToNs()` or `msToNs()`, never through `Date` | `utils/time.ts` |

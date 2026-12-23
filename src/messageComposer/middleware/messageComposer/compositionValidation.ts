@@ -89,7 +89,8 @@ export const createDraftCompositionValidationMiddleware = (
         !textIsEmpty(state.draft.text ?? '') ||
         state.draft.attachments?.length ||
         state.draft.poll_id ||
-        state.draft.quoted_message_id;
+        state.draft.quoted_message_id ||
+        state.draft.collection_refs?.length;
 
       const shouldCreateDraft = composer.lastChangeOriginIsLocal && hasData;
 

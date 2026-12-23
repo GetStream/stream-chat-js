@@ -81,6 +81,17 @@ const assertDefinesReplaced = (chunk: Rolldown.OutputChunk) => {
   }
 };
 
+// React Native's Babel preset cannot parse static blocks. The bundler emits them for static fields
+// when the tsconfig target is older than the bundle target.
+const assertNoStaticBlocks = (chunk: Rolldown.OutputChunk) => {
+  const line = chunk.code.split('\n').findIndex((text) => /^\s*static\s*\{/.test(text));
+  if (line !== -1) {
+    throw new Error(
+      `${chunk.fileName}:${line + 1} contains a static block, which React Native cannot parse.`,
+    );
+  }
+};
+
 const library = (
   platform: 'browser' | 'node',
   format: 'es' | 'cjs',
@@ -137,6 +148,7 @@ export default defineConfig({
           if (chunk.type !== 'chunk') continue;
           assertBundleBoundaries(chunk);
           assertDefinesReplaced(chunk);
+          assertNoStaticBlocks(chunk);
         }
       },
     },
