@@ -398,6 +398,74 @@ describe('BaseSearchSource', () => {
     });
   });
 
+  describe('loading more while a new text is searched', () => {
+    const searchNewText = async () => {
+      const source = new TestSearchSource({ resetOnNewSearchQuery: false });
+      source.activate();
+      source.queryMock.mockResolvedValueOnce({ items: page(10, 'old') });
+      await source.executeQuery('old');
+
+      let answer: (result: QueryReturnValue<Item>) => void = () => undefined;
+      source.queryMock.mockReturnValueOnce(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      source.queryMock.mockResolvedValue({ items: page(10, 'next') });
+      const newQuery = source.executeQuery('new');
+      return { answer, newQuery, source };
+    };
+
+    it('waits for the first page, so it neither aborts it nor keeps the old results', async () => {
+      const { answer, newQuery, source } = await searchNewText();
+
+      await source.executeQuery();
+      expect(source.queryMock).toHaveBeenCalledTimes(2);
+      expect(source.queryMock.mock.calls[1][1]?.signal?.aborted).toBe(false);
+
+      answer({ items: page(10, 'new') });
+      await newQuery;
+      expect(source.items).toEqual(page(10, 'new'));
+
+      await source.executeQuery();
+      expect(source.items).toEqual([...page(10, 'new'), ...page(10, 'next')]);
+      expect(source.offset).toBe(20);
+    });
+
+    it('works again after the first page failed', async () => {
+      const source = new TestSearchSource({ resetOnNewSearchQuery: false });
+      source.activate();
+      source.queryMock.mockResolvedValueOnce({ items: page(10, 'old') });
+      await source.executeQuery('old');
+      source.queryMock.mockRejectedValueOnce(networkError());
+      await source.executeQuery('new');
+
+      source.queryMock.mockResolvedValue({ items: page(10, 'new') });
+      await source.executeQuery();
+      expect(source.queryMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('works from a state listener that sees the first page', async () => {
+      const { answer, newQuery, source } = await searchNewText();
+      const unsubscribe = source.state.subscribe(({ items }) => {
+        if (items?.[0].id === 'new-0' && items.length === 10 && !source.isLoading) {
+          void source.executeQuery();
+        }
+      });
+      answer({ items: page(10, 'new') });
+      await newQuery;
+      unsubscribe();
+      expect(source.queryMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('works again after the new search was cancelled', async () => {
+      const { source } = await searchNewText();
+      source.cancelScheduledQuery();
+      await source.executeQuery();
+      expect(source.queryMock).toHaveBeenCalledTimes(3);
+    });
+  });
+
   describe('lastQueryWarning', () => {
     let source: TestSearchSource;
 
