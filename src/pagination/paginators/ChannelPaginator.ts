@@ -672,6 +672,7 @@ export class ChannelPaginator extends BasePaginator<Channel, ChannelQueryShape> 
     // Without a user the list is being emptied by `disconnectUser()`: what stays in the offline DB
     // is the app's call (`resetDB()`).
     if (!this.client.offlineDb || !this.client.userId) return;
+    if (!this.hasLoadedPage && !this.showsOfflinePage) return;
 
     this.cacheCidsForQuery({
       cids: (this.items ?? [])

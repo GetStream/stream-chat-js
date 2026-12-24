@@ -1487,6 +1487,43 @@ describe('ChannelPaginator', () => {
       );
     });
 
+    it('does not overwrite the saved list when a channel is added before the first query', async () => {
+      await setUpOfflineDb({ isSynced: true });
+      const paginator = new ChannelPaginator({ client, filters: { type: 'type' } });
+      const added = new Channel(client, 'type', 'added', {});
+
+      paginator.ingestItem(added);
+      expect(paginator.items).toEqual([added]);
+      paginator.removeItem({ item: added });
+
+      expect(upsertCidsForQuery).not.toHaveBeenCalled();
+    });
+
+    it('persists a channel added while the offline page waits for the first query', async () => {
+      await setUpOfflineDb({ isSynced: true });
+      getChannelsForQuery.mockResolvedValue({
+        channels: [generateChannel({ channel: { id: 'cached', type: 'type' } })],
+      });
+      vi.spyOn(client, 'queryChannelsAndHydrate').mockReturnValue(
+        new Promise(() => undefined),
+      );
+      const paginator = new ChannelPaginator({
+        client,
+        filters: { type: 'type' },
+        sort: [{ field: 'last_message_at', direction: -1 }],
+      });
+      void paginator.toTail();
+      await vi.waitFor(() => expect(paginator.items).toHaveLength(1));
+
+      const added = new Channel(client, 'type', 'added', {});
+      setLatestMessageAt(added, new Date('2100-01-01T00:00:00.000Z'));
+      paginator.ingestItem(added);
+
+      expect(upsertCidsForQuery).toHaveBeenLastCalledWith(
+        expect.objectContaining({ cids: ['type:added', 'type:cached'] }),
+      );
+    });
+
     it('does not persist when a removal changed nothing', async () => {
       await setUpOfflineDb({ isSynced: true });
       vi.spyOn(client, 'queryChannelsAndHydrate').mockResolvedValue({
