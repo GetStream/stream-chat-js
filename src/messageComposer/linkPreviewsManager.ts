@@ -247,7 +247,7 @@ export class LinkPreviewsManager implements ILinkPreviewsManager {
               ...ogAttachment,
             });
           }
-        } catch (error) {
+        } catch {
           if (this.previews.has(linkPreview.og_scrape_url)) {
             this.updatePreview(linkPreview.og_scrape_url, {
               status: LinkPreviewStatus.FAILED,

@@ -1,33 +1,15 @@
 {
+  // `tsc` only emits declarations; the JS bundles come from Vite (`vite.config.mts`).
+  "extends": "@stream-io/js-config/tsconfig/library-web.json",
   "compilerOptions": {
-    "allowUnreachableCode": false,
-    "forceConsistentCasingInFileNames": true,
-    "noFallthroughCasesInSwitch": true,
-    "noImplicitUseStrict": false,
-    "noStrictGenericChecks": false,
-    "noUnusedLocals": false,
-    "noUnusedParameters": false,
-    "noImplicitAny": true,
-    "strictNullChecks": true,
-    "strict": true,
-    "allowSyntheticDefaultImports": true,
+    // Sources are handed to Vite as written; `Preserve` checks them the way a bundler reads them.
+    "module": "Preserve",
+    "types": ["node"],
 
-    "isolatedModules": true,
-    "resolveJsonModule": true,
-    "esModuleInterop": true,
-    "allowJs": true,
-    "skipLibCheck": true,
     "noEmitOnError": true,
-    "declaration": true,
     "emitDeclarationOnly": true,
     "outDir": "./dist/types",
-    "rootDir": "./src",
-
-    "lib": ["ES2022", "DOM", "ES2022.Error"],
-    "moduleResolution": "bundler",
-    "module": "Preserve",
-    "target": "ES2022",
-    "types": ["node"]
+    "rootDir": "./src"
   },
   "include": ["./src/**/*"]
 }

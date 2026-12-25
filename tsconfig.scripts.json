@@ -13,6 +13,7 @@
     "rootDir": ".",
     "emitDeclarationOnly": false,
     "declaration": false,
+    "declarationMap": false,
     // These scripts run under Node directly, not through a bundler, so resolution has to match Node's
     // own -- which is what makes `import ... with { type: 'json' }` and `.mjs` specifiers resolve.
     "module": "nodenext",

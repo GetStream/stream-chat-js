@@ -9,6 +9,7 @@
     "rootDir": ".",
     "emitDeclarationOnly": false,
     "declaration": false,
+    "declarationMap": false,
     "paths": {
       "stream-chat": ["./src/index.ts"]
     }

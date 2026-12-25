@@ -2000,6 +2000,7 @@ export abstract class BasePaginator<T, Q, R = PaginationQueryReturnValue<T>> {
         return itv;
       }
     }
+    return undefined;
   }
 
   /** The interval whose `itemIds` lists this ID, regardless of where the item sorts. */
