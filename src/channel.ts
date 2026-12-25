@@ -1,7 +1,12 @@
 import { ChannelState, ChannelWatchStatus } from './channel_state';
 import type { ChannelStateData } from './channel_state';
 import { isEqual } from './utils/mergeWith/mergeWithCore';
-import { withCancellation } from './utils/concurrency';
+import {
+  hasPending,
+  settled,
+  withCancellation,
+  withoutConcurrency,
+} from './utils/concurrency';
 import { CooldownTimer } from './CooldownTimer';
 import { queueOrRun } from './offline-support/queueableOperations';
 import { MessageComposer } from './messageComposer';
@@ -271,6 +276,15 @@ export class Channel extends ChannelApi {
   private _channelQueriesInFlight = 0;
   /** The watch queries {@link Channel.watch} callers wait for, joined by equal options. */
   private _watchQueriesInFlight: WatchQueryInFlight[] = [];
+  /** Runs the {@link Channel.stopWatching} requests of this channel one after another. */
+  private readonly _stopWatchingTag = Symbol('channel-stop-watching');
+  /** The requests in flight that watch this channel ({@link sendWatchRequest}). */
+  private readonly _watchRequestsInFlight = new Set<Promise<unknown>>();
+  /**
+   * Whether the app stopped the watch, which a {@link Channel.reload} then does not start again.
+   * `NotWatching` does not tell: a channel opened while offline has it too.
+   */
+  private _isWatchStopped = false;
   /**
    * The options of the last {@link Channel.watch} query that succeeded during the current watch: a
    * `watch()` with these options has nothing to send. Cleared when the watch ends.
@@ -1584,6 +1598,11 @@ export class Channel extends ChannelApi {
   }
 
   set watchStatus(watchStatus: ChannelWatchStatus) {
+    if (watchStatus === ChannelWatchStatus.Watching) {
+      // Reported by a request the stop in flight overrides.
+      if (hasPending(this._stopWatchingTag)) return;
+      this._isWatchStopped = false;
+    }
     // what the ended watch was asked for does not carry over to the next one
     if (watchStatus !== ChannelWatchStatus.Watching) this._lastWatchOptions = undefined;
     this.state.partialNext({ watchStatus });
@@ -1822,6 +1841,28 @@ export class Channel extends ChannelApi {
   }
 
   /**
+   * Sends a request that watches this channel, after every {@link Channel.stopWatching} in flight:
+   * the server applies the two in the order it handles them, so they must not overlap.
+   *
+   * @internal
+   */
+  async sendWatchRequest<T>(send: () => Promise<T>): Promise<T> {
+    this._isWatchStopped = false;
+    const sendAfterStops = async () => {
+      await settled(this._stopWatchingTag).catch(() => undefined);
+      if (this.pendingDisposal) throw this.disposedError();
+      return await send();
+    };
+    const request = hasPending(this._stopWatchingTag) ? sendAfterStops() : send();
+    this._watchRequestsInFlight.add(request);
+    try {
+      return await request;
+    } finally {
+      this._watchRequestsInFlight.delete(request);
+    }
+  }
+
+  /**
    * Sends a watch query, watched or not, and places the page it fetched (a page at a cursor or
    * around a message is only stored; `messagePaginator.jumpToMessage()` shows it).
    * `requestOptions.signal` also ends the wait for a live socket. `recreateDistinct`: see
@@ -1848,7 +1889,9 @@ export class Channel extends ChannelApi {
     });
     this.data = state.channel;
 
-    logger.withExtraTags('watch', this.cid).info('Started watching the channel.');
+    if (combined.watch) {
+      logger.withExtraTags('watch', this.cid).info('Started watching the channel.');
+    }
   }
 
   /**
@@ -1878,7 +1921,10 @@ export class Channel extends ChannelApi {
       // after the read: a message that fails meanwhile is loaded by then
       const failedBefore = paginator.getFailedMessagesToRestore(failedInDb);
 
-      await this.runWatchQuery({ messages: { limit: requestedLimit } });
+      await this.runWatchQuery({
+        messages: { limit: requestedLimit },
+        ...(this._isWatchStopped && { watch: false }),
+      });
       this.offlineMode = false;
 
       paginator.restoreFailedMessages(failedBefore);
@@ -1890,22 +1936,48 @@ export class Channel extends ChannelApi {
   }
 
   /**
-   * Stops watching the channel.
+   * Stops watching the channel, until something watches it again: `watch()`, a query with
+   * `watch: true`, a channel list that holds it, or an open thread of it. A reconnect and `reload()`
+   * do not. `watchStatus` is `NotWatching` from the call on, also when the request is aborted or
+   * fails.
+   *
+   * The request is sent after the ones in flight that watch the channel.
    *
    * @param ...args - `[request, requestOptions]`. `request` is the stop-watching payload;
    *   `requestOptions` carries per-request options such as an abort `signal` and is never
    *   serialized into the request.
    * @returns The server response.
    */
-  override async stopWatching(...args: Parameters<ChannelApi['stopWatching']>) {
-    const response = await super.stopWatching(...args);
+  override async stopWatching(
+    ...args: Parameters<ChannelApi['stopWatching']>
+  ): ReturnType<ChannelApi['stopWatching']> {
+    const connectionId = this._client._getConnectionID();
+    const watchRequests = [...this._watchRequestsInFlight];
+    const stopping = withoutConcurrency(this._stopWatchingTag, async () => {
+      await Promise.allSettled(watchRequests);
+      // A watch waited for may have handed the channel to the instance stored under its cid.
+      if (this.supersededBy) return await this.supersededBy.stopWatching(...args);
+      if (this.pendingDisposal) {
+        // The next instance of this channel, or the next user, may be watching by now.
+        const stored = this._client.channelManager.get(this.cid);
+        const isReplaced = !!stored && stored !== this;
+        const isSameConnection =
+          !!connectionId && connectionId === this._client._getConnectionID();
+        if (isReplaced || !isSameConnection) throw this.disposedError();
+      }
+      const response = await super.stopWatching(...args);
+      logger
+        .withExtraTags('stopWatching', this.cid)
+        .info('Stopped watching the channel.');
+      return response;
+    }) as ReturnType<ChannelApi['stopWatching']>;
 
-    // Unlike a connection loss, this is not restored on reconnect.
+    // A later watch() must send a query of its own, not join one sent before this stop.
+    this._watchQueriesInFlight = [];
+    this._isWatchStopped = true;
+    // Last: an open thread watches the channel again at once, which must come after this stop.
     this.watchStatus = ChannelWatchStatus.NotWatching;
-
-    logger.withExtraTags('stopWatching', this.cid).info('Stopped watching the channel.');
-
-    return response;
+    return await stopping;
   }
 
   /**
@@ -2160,7 +2232,14 @@ export class Channel extends ChannelApi {
       recreateDistinct = false,
     }: { placeMessages: boolean; recreateDistinct?: boolean },
   ) {
-    return await this.runTrackedQuery(async () => {
+    const run = async (): ReturnType<Channel['requestChannelState']> => {
+      // A watch waited for may have handed the channel to the instance stored under its cid.
+      if (options.watch && this.supersededBy) {
+        return await this.supersededBy.runChannelQuery(options, requestOptions, {
+          placeMessages,
+          recreateDistinct,
+        });
+      }
       try {
         return await this.runChannelQueryOnce(options, requestOptions, { placeMessages });
       } catch (error) {
@@ -2177,7 +2256,10 @@ export class Channel extends ChannelApi {
           placeMessages,
         });
       }
-    });
+    };
+    return await this.runTrackedQuery(() =>
+      options.watch ? this.sendWatchRequest(run) : run(),
+    );
   }
 
   /**

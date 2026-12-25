@@ -523,6 +523,17 @@ export class MessageIntervalPaginator extends BasePaginator<
     return this.channel.runTrackedQuery(() => super.executeQuery(params));
   }
 
+  /** A fetch that watches the channel is ordered with a stop, retries included (`sendWatchRequest`). */
+  protected override fetchQueryResponseWithRetries(
+    params: PaginationQueryParams<MessageQueryShape> = {},
+    options?: { checkWasStateResetDuringQuery?: () => boolean },
+  ): Promise<MessageQueryResponse | null> {
+    const fetchPage = () => super.fetchQueryResponseWithRetries(params, options);
+    const watches =
+      params.requestOptions?.watch && !this.parentMessageId && !this.config.doRequest;
+    return watches ? this.channel.sendWatchRequest(fetchPage) : fetchPage();
+  }
+
   /**
    * The fetching step of the query pipeline: requests a page through a custom `doRequest`, the
    * replies endpoint for a thread's reply list, or the channel query otherwise, which takes in what
