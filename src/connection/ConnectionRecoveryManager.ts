@@ -24,7 +24,7 @@ export const DEFAULT_CONNECTION_RECOVERY_MANAGER_CONFIG: ConnectionRecoveryManag
 /**
  * After a reconnect, brings what the app is consuming back in line with the server:
  * 1. loaded channel lists re-run their first-page query (`ChannelManager.recover`), re-watching it;
- * 2. active channels reload (`Channel.reload`), without a watch if the app stopped watching them;
+ * 2. active channels reload (`Channel.reload`);
  * 3. active threads reload their replies (`Thread.reload`).
  *
  * It does not sweep the channel store (watches are a bounded server resource). Other channels recover
@@ -156,8 +156,7 @@ export class ConnectionRecoveryManager extends WithSubscriptions {
 
   /**
    * Channels a consumer is reading. Not filtered on `watchStatus`: a channel opened while offline never
-   * reached `Watching`, and `Channel.reload()` has its own `initialized || offlineMode` guard. One the
-   * app stopped watching is on screen as well, so it is refreshed, but not watched again.
+   * reached `Watching`, and `Channel.reload()` has its own `initialized || offlineMode` guard.
    */
   private get recoverableActiveChannels(): Channel[] {
     return this.client.channelManager
@@ -221,7 +220,7 @@ export class ConnectionRecoveryManager extends WithSubscriptions {
 
     // `allSettled`: one failure must not stop the others. Failed refreshes are not surfaced.
     await Promise.allSettled([
-      ...channels.map((channel) => channel.reload({ watch: !channel.isWatchStopped })),
+      ...channels.map((channel) => channel.reload()),
       ...threads.map((thread) => thread.reload()),
     ]);
 

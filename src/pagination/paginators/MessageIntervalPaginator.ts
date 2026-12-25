@@ -523,6 +523,17 @@ export class MessageIntervalPaginator extends BasePaginator<
     return this.channel.runTrackedQuery(() => super.executeQuery(params));
   }
 
+  /** A fetch that watches the channel, its retries included, waits its turn (`sendWatchRequest`). */
+  protected override fetchQueryResponseWithRetries(
+    params: PaginationQueryParams<MessageQueryShape> = {},
+    options?: { checkWasStateResetDuringQuery?: () => boolean },
+  ): Promise<MessageQueryResponse | null> {
+    const fetchPage = () => super.fetchQueryResponseWithRetries(params, options);
+    const watches =
+      params.requestOptions?.watch && !this.parentMessageId && !this.config.doRequest;
+    return watches ? this.channel.sendWatchRequest(fetchPage) : fetchPage();
+  }
+
   /**
    * The fetching step of the query pipeline: requests a page through a custom `doRequest`, the
    * replies endpoint for a thread's reply list, or the channel query otherwise, which takes in what
@@ -564,27 +575,6 @@ export class MessageIntervalPaginator extends BasePaginator<
     );
     return { channelResponse, source: 'channel', watch };
   };
-
-  /**
-   * A request that watches the channel is ordered with `Channel.stopWatching()`, its retries
-   * included: a stop called meanwhile is sent after the last attempt.
-   */
-  protected override fetchQueryResponseWithRetries(
-    ...args: Parameters<
-      BasePaginator<
-        LocalMessage,
-        MessageQueryShape,
-        MessageQueryResponse
-      >['fetchQueryResponseWithRetries']
-    >
-  ): Promise<MessageQueryResponse | null> {
-    const watches =
-      args[0]?.requestOptions?.watch === true &&
-      !this.parentMessageId &&
-      !this.config.doRequest;
-    const fetchPage = () => super.fetchQueryResponseWithRetries(...args);
-    return watches ? this.channel.sendWatchRequest(fetchPage) : fetchPage();
-  }
 
   /**
    * The extracting step of the query pipeline: the messages in item order and their cursors, which

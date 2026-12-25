@@ -1657,8 +1657,9 @@ describe('Threads 2.0', () => {
         thread.activate();
 
         expect(stubbedGetThread.calledOnce).to.be.true;
-        await stubbedGetThread.firstCall.returnValue;
-        expect(repliesOf(thread).map((reply) => reply.id)).to.include(reloadedReply.id);
+        await vi.waitFor(() =>
+          expect(repliesOf(thread).map((reply) => reply.id)).to.include(reloadedReply.id),
+        );
 
         thread.unregisterSubscriptions();
       });
