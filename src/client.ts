@@ -130,9 +130,8 @@ export type ClientUser = PartializeAllBut<OwnUserResponse, 'id'> & { anon?: bool
  * After a thread query with `watch: true` the server watches the thread's channel, as for
  * `channel.watch()` and `queryChannels`.
  */
-const markThreadChannelWatched = ({ channel }: Thread) => {
-  channel.watchStatus = ChannelWatchStatus.Watching;
-};
+const markThreadChannelWatched = ({ channel }: Thread, calledAt: number) =>
+  channel.markWatchedByList(calledAt);
 
 export class StreamChat extends ChatApi {
   private static _instance?: unknown | StreamChat; // type is undefined|StreamChat, unknown is due to TS limitations with statics
@@ -1576,6 +1575,7 @@ export class StreamChat extends ChatApi {
     stateOptions: ChannelStateOptions = {},
     requestOptions?: StreamRequestOptions,
   ): Promise<Channel[] | QueryChannelsResponseWithChannels> {
+    const calledAt = this.channelManager.nextWatchOrder();
     const headIntervalItemIdsAtRequestByCid = new Map<string, ReadonlySet<string>>();
     for (const channel of this.channelManager.values()) {
       const idsAtRequest = channel.messagePaginator?.getHeadIntervalItemIdsAtRequest();
@@ -1628,6 +1628,7 @@ export class StreamChat extends ChatApi {
       options,
       headIntervalItemIdsAtRequestByCid,
       scheduledMessageIdsAtRequestByCid,
+      calledAt,
     );
 
     if (stateOptions.withResponse) {
@@ -1685,6 +1686,7 @@ export class StreamChat extends ChatApi {
     queryChannelsOptions?: ChannelOptions,
     headIntervalItemIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
     scheduledMessageIdsAtRequestByCid?: Map<string, ReadonlySet<string>>,
+    calledAt = 0,
   ) {
     const { offlineMode = false } = stateOptions;
     const channels: Channel[] = [];
@@ -1710,7 +1712,7 @@ export class StreamChat extends ChatApi {
       // (`hydrateChannels` is public, so there may be no gated request behind it). Offline
       // hydration never counts, and a query that did not watch leaves the status untouched.
       if (!offlineMode && (queryChannelsOptions?.watch ?? this.wsConnection.isHealthy)) {
-        c.watchStatus = ChannelWatchStatus.Watching;
+        c.markWatchedByList(calledAt);
       }
       c.push_preferences = channelState.push_preferences;
 
@@ -2068,6 +2070,7 @@ export class StreamChat extends ChatApi {
       requestBody.sort = optionsWithDefaults.sort;
     }
 
+    const calledAt = this.channelManager.nextWatchOrder();
     const response = await this.queryThreads(requestBody, requestOptions);
 
     // eslint-disable-next-line @typescript-eslint/no-non-null-assertion
@@ -2077,7 +2080,9 @@ export class StreamChat extends ChatApi {
     const threads = response.threads.map((threadData) =>
       this.threads.resolveQueried(threadData),
     );
-    if (optionsWithDefaults.watch) threads.forEach(markThreadChannelWatched);
+    if (optionsWithDefaults.watch) {
+      threads.forEach((thread) => markThreadChannelWatched(thread, calledAt));
+    }
 
     return { threads, next: response.next };
   }
@@ -2112,6 +2117,7 @@ export class StreamChat extends ChatApi {
       ...options,
     };
 
+    const calledAt = this.channelManager.nextWatchOrder();
     const response = await this.getThread(
       { message_id: messageId },
       optionsWithDefaults,
@@ -2119,7 +2125,7 @@ export class StreamChat extends ChatApi {
     );
 
     const thread = this.threads.resolveQueried(response.thread);
-    if (optionsWithDefaults.watch) markThreadChannelWatched(thread);
+    if (optionsWithDefaults.watch) markThreadChannelWatched(thread, calledAt);
 
     return thread;
   }

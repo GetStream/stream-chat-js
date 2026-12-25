@@ -566,6 +566,27 @@ export class MessageIntervalPaginator extends BasePaginator<
   };
 
   /**
+   * A request that watches the channel is ordered with `Channel.stopWatching()`, its retries
+   * included: a stop called meanwhile is sent after the last attempt.
+   */
+  protected override fetchQueryResponseWithRetries(
+    ...args: Parameters<
+      BasePaginator<
+        LocalMessage,
+        MessageQueryShape,
+        MessageQueryResponse
+      >['fetchQueryResponseWithRetries']
+    >
+  ): Promise<MessageQueryResponse | null> {
+    const watches =
+      args[0]?.requestOptions?.watch === true &&
+      !this.parentMessageId &&
+      !this.config.doRequest;
+    const fetchPage = () => super.fetchQueryResponseWithRetries(...args);
+    return watches ? this.channel.sendWatchRequest(fetchPage) : fetchPage();
+  }
+
+  /**
    * The extracting step of the query pipeline: the messages in item order and their cursors, which
    * a custom `doRequest` reports and which are derived from the messages otherwise.
    */
@@ -866,7 +887,9 @@ export class MessageIntervalPaginator extends BasePaginator<
       !!watchChannel &&
       !this.parentMessageId &&
       !this.config.doRequest &&
-      this.channel.watchStatus !== ChannelWatchStatus.Watching;
+      // still `Watching` while a stop is in flight, and after one that failed
+      (this.channel.watchStatus !== ChannelWatchStatus.Watching ||
+        this.channel.isWatchStopped);
     let localMessage = this.getItem(messageId);
     let interval: AnyInterval | undefined;
     if (localMessage) {

@@ -134,6 +134,8 @@ const restoreInterruptedWatch = (channel: Channel) => {
   // A disposed channel refuses requests.
   if (channel.pendingDisposal) return;
   if (channel.watchStatus !== ChannelWatchStatus.WasWatching) return;
+  // Its stop waits for a connection.
+  if (channel.isWatchStopped) return;
 
   runDetached(channel.watch(), {
     context: `restoreInterruptedWatch(${channel.cid})`,
@@ -417,6 +419,8 @@ export class ChannelManager extends WithSubscriptions {
    * so they are disconnected at logout ({@link ChannelManager.clearChannels}).
    */
   private readonly supersededChannels = new Set<Channel>();
+  /** See {@link ChannelManager.nextWatchOrder}. */
+  private lastWatchOrder = 0;
   /**
    * The `filterQueryResults` each registered paginator had before `wrapPaginatorFiltering` wrapped
    * it. Keys mark paginators already wrapped, values are restored on removal. Weakly keyed.
@@ -762,7 +766,8 @@ export class ChannelManager extends WithSubscriptions {
 
   /**
    * Demotes every `Watching` channel to `WasWatching`: the server keys watches by connection ID, so
-   * a dropped socket ends them all. Channels stopped on purpose or disconnected stay `NotWatching`.
+   * a dropped socket ends them all. Channels stopped on purpose or disconnected stay `NotWatching`,
+   * and one whose stop is in flight or failed becomes `NotWatching`: its watch is not restored.
    * Called when the socket goes unhealthy or offline (`StableWSConnection`, `WSConnectionFallback`)
    * and by `closeConnection()`, whose `disconnect()` writes health through `_applyHealth` and never
    * reaches `_setHealth`.
@@ -771,10 +776,24 @@ export class ChannelManager extends WithSubscriptions {
    */
   markChannelsWatchInterrupted() {
     for (const channel of this.values()) {
-      if (channel.watchStatus === ChannelWatchStatus.Watching) {
-        channel.watchStatus = ChannelWatchStatus.WasWatching;
-      }
+      if (channel.watchStatus !== ChannelWatchStatus.Watching) continue;
+      // In two steps for a stopped one: `Watching` to `NotWatching` is a stop during a live
+      // connection, which makes an open thread reload at once (see `Thread`).
+      channel.watchStatus = ChannelWatchStatus.WasWatching;
+      if (channel.isWatchStopped) channel.watchStatus = ChannelWatchStatus.NotWatching;
     }
+  }
+
+  /**
+   * The next number of a client-wide order of watch and stop calls. A channel list or thread query
+   * takes one when it is called, as does {@link Channel.stopWatching}, to tell which came last
+   * ({@link Channel.markWatchedByList}).
+   *
+   * @internal
+   */
+  nextWatchOrder() {
+    this.lastWatchOrder += 1;
+    return this.lastWatchOrder;
   }
 
   get pipelines(): Map<SupportedEventType, EventHandlerPipeline<EventHandlerContext>> {

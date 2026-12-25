@@ -14,4 +14,5 @@ export const fakeChannelQuery = {
   },
   applyChannelStateFromResponse: () => undefined,
   runTrackedQuery: <T>(run: () => Promise<T>) => run(),
+  sendWatchRequest: <T>(send: () => Promise<T>) => send(),
 };
