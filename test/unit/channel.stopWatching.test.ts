@@ -95,7 +95,8 @@ describe('Channel.stopWatching', () => {
       ),
     });
 
-  const request = ({ data: body, params, url = '' }: AxiosRequestConfig) => {
+  const request = ({ data: body, params, signal, url = '' }: AxiosRequestConfig) => {
+    if (signal?.aborted) return Promise.reject(new Error('canceled'));
     const watches = !!(body?.watch || params?.watch || params?.payload?.watch);
     const connectionId: string = params?.connection_id ?? body?.connection_id;
     let kind: RequestKind = 'other';
@@ -234,7 +235,7 @@ describe('Channel.stopWatching', () => {
 
       await watching;
       expect(kinds()).toEqual(['watch']);
-      expect(watch()).toEqual(WATCHED);
+      expect(watch()).toEqual({ server: true, status: ChannelWatchStatus.NotWatching });
     });
 
     it('is not undone by a reload a rewind asked for during that query', async () => {
@@ -394,8 +395,7 @@ describe('Channel.stopWatching', () => {
       await flush();
       find('stop').fail();
       await expect(stopping).rejects.toThrow('Network Error');
-      // the server still watches, so the status says so until the connection ends
-      expect(watch()).toEqual(WATCHED);
+      expect(watch()).toEqual({ server: true, status: ChannelWatchStatus.NotWatching });
 
       answersAtOnce = true;
       loseConnection();
@@ -491,29 +491,8 @@ describe('Channel.stopWatching', () => {
     });
   });
 
-  describe('called off before it is sent', () => {
-    it('leaves the watch to be restored when aborted while a watch is in flight', async () => {
-      answersAtOnce = false;
-      const watching = channel.watch();
-      await flush();
-      channel.activate();
-      const controller = new AbortController();
-      const stopping = channel.stopWatching({}, { signal: controller.signal });
-      controller.abort();
-      const rejecting = expect(stopping).rejects.toThrow();
-      await answerInOrder();
-      await rejecting;
-      await watching;
-
-      answersAtOnce = true;
-      loseConnection();
-      expect(channel.watchStatus).toBe(ChannelWatchStatus.WasWatching);
-      await reconnect();
-
-      expect(watch()).toEqual(WATCHED);
-    });
-
-    it('leaves the watch to be restored when aborted while the socket reconnects', async () => {
+  describe('aborted before it is sent', () => {
+    it('is not restored by a reconnect either', async () => {
       await channel.watch();
       channel.activate();
       loseConnection();
@@ -527,75 +506,29 @@ describe('Channel.stopWatching', () => {
       await reconnect();
 
       expect(kinds()).not.toContain('stop');
-      expect(watch()).toEqual(WATCHED);
+      expect(watch()).toEqual(NOT_WATCHED);
     });
 
-    it('does nothing when aborted already', async () => {
+    it('does not keep a later watch() from watching', async () => {
       await channel.watch();
+      channel.activate();
+      sent = [];
       const controller = new AbortController();
       controller.abort();
-
       await expect(
         channel.stopWatching({}, { signal: controller.signal }),
       ).rejects.toThrow();
 
+      await channel.watch();
+
       expect(kinds()).toEqual(['watch']);
       loseConnection();
-      expect(channel.watchStatus).toBe(ChannelWatchStatus.WasWatching);
-    });
-
-    it('does not call off another stop', async () => {
-      answersAtOnce = false;
-      const watching = channel.watch();
-      await flush();
-      const controller = new AbortController();
-      const aborted = channel.stopWatching({}, { signal: controller.signal });
-      const stopping = channel.stopWatching();
-      controller.abort();
-      const rejecting = expect(aborted).rejects.toThrow();
-      await answerInOrder();
-      await rejecting;
-      expect(channel.isWatchStopped).toBe(true);
-      await Promise.all([watching, stopping]);
-      expect(watch()).toEqual(NOT_WATCHED);
-    });
-
-    it('does not call off a watch() called between it and another stop', async () => {
-      channel.activate();
-      await channel.watch();
-      answersAtOnce = false;
-      sent = [];
-      const controller = new AbortController();
-      const stopping = channel.stopWatching();
-      const watching = channel.watch();
-      const aborted = channel.stopWatching({}, { signal: controller.signal });
-      const rejecting = expect(aborted).rejects.toThrow();
-      controller.abort();
-      await flush();
-      await answerInOrder();
-      await Promise.all([stopping, watching, rejecting]);
-
-      answersAtOnce = true;
-      loseConnection();
       await reconnect();
-
       expect(watch()).toEqual(WATCHED);
     });
+  });
 
-    it('leaves the watch to be restored by an event when aborted while offline', async () => {
-      await channel.watch();
-      loseConnection();
-      client.connectionIdManager.arm();
-      const controller = new AbortController();
-      const stopping = channel.stopWatching({}, { signal: controller.signal });
-      const rejecting = expect(stopping).rejects.toThrow();
-      controller.abort();
-      await rejecting;
-
-      expect(channel.watchStatus).toBe(ChannelWatchStatus.WasWatching);
-      expect(channel.isWatchStopped).toBe(false);
-    });
-
+  describe('with the instance disposed', () => {
     it('sends nothing for an instance disposed while it waits', async () => {
       answersAtOnce = false;
       const watching = channel.watch().catch(() => undefined);
@@ -616,26 +549,6 @@ describe('Channel.stopWatching', () => {
       expect(kinds()).toEqual(['watch', 'watch']);
       expect(watch()).toEqual(WATCHED);
     });
-  });
-
-  it('is remembered when the watch() that followed it was aborted before it was sent', async () => {
-    await channel.watch();
-    channel.activate();
-    answersAtOnce = false;
-    sent = [];
-    const stopping = channel.stopWatching();
-    const controller = new AbortController();
-    const watching = channel.watch({}, { signal: controller.signal });
-    controller.abort();
-    await expect(watching).rejects.toThrow();
-    await answerInOrder();
-    await stopping;
-
-    answersAtOnce = true;
-    loseConnection();
-    await reconnect();
-
-    expect(watch()).toEqual(NOT_WATCHED);
   });
 
   it('is not undone by a reload()', async () => {
@@ -761,26 +674,86 @@ describe('Channel.stopWatching', () => {
     );
   });
 
-  it('leaves an open thread to the recovery when the connection drops after it failed', async () => {
-    await channel.watch();
-    const thread = createThread();
-    thread.registerSubscriptions();
-    thread.activate();
+  it('does not keep watch requests waiting for each other', async () => {
+    answersAtOnce = false;
+    const watching = channel.watch();
+    const reloading = createThread().reload();
     await flush();
+
+    expect(kinds()).toEqual(['watch', 'thread']);
+    await answerInOrder();
+    await Promise.all([watching, reloading]);
+  });
+
+  it('is sent when the channel is disconnected right after the call', async () => {
+    answersAtOnce = false;
+    const watching = channel.watch().catch(() => undefined);
+    await flush();
+    const stopping = channel.stopWatching();
+    channel.disconnect();
+
+    await answerInOrder();
+    await Promise.all([watching, stopping]);
+    expect(kinds()).toEqual(['watch', 'stop']);
+    expect(watch()).toEqual(NOT_WATCHED);
+  });
+
+  it('is not sent after a disconnect when a new instance of the channel is stored', async () => {
+    answersAtOnce = false;
+    const watching = channel.watch().catch(() => undefined);
+    await flush();
+    const rejecting = expect(channel.stopWatching()).rejects.toThrow('pending disposal');
+    channel.disconnect();
+    client.channelManager.ensure({ id: 'watched', type: 'messaging' });
+
+    await answerInOrder();
+    await Promise.all([watching, rejecting]);
+    expect(kinds()).toEqual(['watch']);
+  });
+
+  it('does not let a thread reload that waits for it be sent after a logout', async () => {
+    await channel.watch();
     answersAtOnce = false;
     sent = [];
     const stopping = channel.stopWatching();
+    const reloading = expect(createThread().reload()).rejects.toThrow('pending disposal');
     await flush();
-    find('stop').fail();
-    await expect(stopping).rejects.toThrow('Network Error');
-    const reload = vi.spyOn(thread, 'reload');
-
+    channel.disconnect();
     loseConnection();
+    await reconnect('connection-of-the-next-user');
 
-    expect(channel.watchStatus).toBe(ChannelWatchStatus.NotWatching);
-    expect(reload).not.toHaveBeenCalled();
-    expect(channel.isWatchStopped).toBe(true);
+    await answerInOrder();
+    await Promise.all([stopping, reloading]);
+    expect(kinds()).toEqual(['stop']);
   });
+
+  it.each(['in flight', 'failed'])(
+    'reads as not watched while %s, so that reopening the channel watches it',
+    async (state) => {
+      await channel.watch();
+      answersAtOnce = false;
+      sent = [];
+      const stopping = channel.stopWatching().catch(() => undefined);
+      await flush();
+      if (state === 'failed') {
+        find('stop').fail();
+        await stopping;
+      }
+
+      // React Native watches an opened channel only then.
+      expect(channel.watchStatus).toBe(ChannelWatchStatus.NotWatching);
+
+      const watching = channel.watch();
+      await flush();
+      await answerInOrder();
+      await Promise.all([stopping, watching]);
+      channel.activate();
+      answersAtOnce = true;
+      loseConnection();
+      await reconnect();
+      expect(watch()).toEqual(WATCHED);
+    },
+  );
 
   const ensureProvisional = () =>
     client.channelManager.ensure({
@@ -827,6 +800,11 @@ describe('Channel.stopWatching', () => {
     expect(await remounted).toBe(channel);
     expect(kinds()).toEqual(['watch', 'stop', 'watch']);
     expect(watch()).toEqual(WATCHED);
-    expect(channel.isWatchStopped).toBe(false);
+
+    channel.activate();
+    answersAtOnce = true;
+    loseConnection();
+    await reconnect();
+    expect(watch()).toEqual(WATCHED);
   });
 });

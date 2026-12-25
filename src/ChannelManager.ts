@@ -134,7 +134,6 @@ const restoreInterruptedWatch = (channel: Channel) => {
   // A disposed channel refuses requests.
   if (channel.pendingDisposal) return;
   if (channel.watchStatus !== ChannelWatchStatus.WasWatching) return;
-  if (channel.isWatchStopped) return;
 
   runDetached(channel.watch(), {
     context: `restoreInterruptedWatch(${channel.cid})`,
@@ -763,8 +762,7 @@ export class ChannelManager extends WithSubscriptions {
 
   /**
    * Demotes every `Watching` channel to `WasWatching`: the server keys watches by connection ID, so
-   * a dropped socket ends them all. Channels stopped on purpose or disconnected stay `NotWatching`,
-   * and one whose stop failed becomes `NotWatching`: its watch is not restored.
+   * a dropped socket ends them all. Channels stopped on purpose or disconnected stay `NotWatching`.
    * Called when the socket goes unhealthy or offline (`StableWSConnection`, `WSConnectionFallback`)
    * and by `closeConnection()`, whose `disconnect()` writes health through `_applyHealth` and never
    * reaches `_setHealth`.
@@ -775,8 +773,6 @@ export class ChannelManager extends WithSubscriptions {
     for (const channel of this.values()) {
       if (channel.watchStatus === ChannelWatchStatus.Watching) {
         channel.watchStatus = ChannelWatchStatus.WasWatching;
-        // Not directly from `Watching`: an open thread takes that for a stop while connected.
-        if (channel.isWatchStopped) channel.watchStatus = ChannelWatchStatus.NotWatching;
       }
     }
   }

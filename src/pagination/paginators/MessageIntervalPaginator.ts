@@ -523,7 +523,7 @@ export class MessageIntervalPaginator extends BasePaginator<
     return this.channel.runTrackedQuery(() => super.executeQuery(params));
   }
 
-  /** A fetch that watches the channel, its retries included, waits its turn (`sendWatchRequest`). */
+  /** A fetch that watches the channel is ordered with a stop, retries included (`sendWatchRequest`). */
   protected override fetchQueryResponseWithRetries(
     params: PaginationQueryParams<MessageQueryShape> = {},
     options?: { checkWasStateResetDuringQuery?: () => boolean },
@@ -877,9 +877,7 @@ export class MessageIntervalPaginator extends BasePaginator<
       !!watchChannel &&
       !this.parentMessageId &&
       !this.config.doRequest &&
-      // still `Watching` while a stop is in flight, and after one that failed
-      (this.channel.watchStatus !== ChannelWatchStatus.Watching ||
-        this.channel.isWatchStopped);
+      this.channel.watchStatus !== ChannelWatchStatus.Watching;
     let localMessage = this.getItem(messageId);
     let interval: AnyInterval | undefined;
     if (localMessage) {
