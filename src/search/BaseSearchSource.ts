@@ -433,7 +433,7 @@ export abstract class BaseSearchSource<T>
   extends BaseSearchSourceBase<T, Promise<void>>
   implements SearchSource<T>
 {
-  /** Aborted when a newer query is dispatched. */
+  /** The query in flight, aborted when a newer one is dispatched. */
   protected queryAbortController: AbortController | null = null;
 
   protected abstract query(
@@ -442,6 +442,21 @@ export abstract class BaseSearchSource<T>
   ): Promise<QueryReturnValue<T>>;
 
   protected abstract filterQueryResults(items: T[]): T[] | Promise<T[]>;
+
+  /**
+   * Whether a request is running. `isLoading` stays false while a new text is searched with
+   * `resetOnNewSearchQuery: false`.
+   */
+  protected get isQueryInFlight() {
+    return !!this.queryAbortController;
+  }
+
+  protected canDispatchQuery(hasNewSearchQuery: boolean) {
+    return (
+      super.canDispatchQuery(hasNewSearchQuery) &&
+      (hasNewSearchQuery || !this.isQueryInFlight)
+    );
+  }
 
   /** Returns true when a request was aborted. */
   protected abortInFlightQuery() {
@@ -484,6 +499,7 @@ export abstract class BaseSearchSource<T>
     } finally {
       // A newer query owns the state: publishing here would overwrite it with a stale result.
       if (!signal.aborted) {
+        this.queryAbortController = null;
         this.state.next(this.getStateAfterQuery(stateUpdate, hasNewSearchQuery));
       }
     }

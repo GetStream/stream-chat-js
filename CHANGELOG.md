@@ -1,3 +1,14 @@
+## [10.9.0](https://github.com/GetStream/stream-chat-js/compare/v10.8.1...v10.9.0) (2026-12-24)
+
+### Bug Fixes
+
+* **offline:** keep the saved channels of a list that never loaded ([#2083](https://github.com/GetStream/stream-chat-js/issues/2083)) ([92e8e6c](https://github.com/GetStream/stream-chat-js/commit/92e8e6ce4adc25d60591d0e9a25e96f8f4b05bbe))
+* **search:** wait for a new search before loading more ([#2082](https://github.com/GetStream/stream-chat-js/issues/2082)) ([3cb2168](https://github.com/GetStream/stream-chat-js/commit/3cb2168a982901281b67ec63bb31a908c7d24869))
+
+### Features
+
+* **poll:** add PollVotesPaginator for a poll's comments and option votes ([#2073](https://github.com/GetStream/stream-chat-js/issues/2073)) ([7ca1843](https://github.com/GetStream/stream-chat-js/commit/7ca18431a9e753a93e51970b9c9cd82b1b5f23b0)), closes [GetStream/stream-chat-react#3536](https://github.com/GetStream/stream-chat-react/issues/3536) [GetStream/stream-chat-react#3536](https://github.com/GetStream/stream-chat-react/issues/3536)
+
 ## [10.8.1](https://github.com/GetStream/stream-chat-js/compare/v10.8.0...v10.8.1) (2026-12-22)
 
 ### Bug Fixes
