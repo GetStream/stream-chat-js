@@ -1,3 +1,9 @@
+## [9.56.2](https://github.com/GetStream/stream-chat-js/compare/v9.56.1...v9.56.2) (2026-12-28)
+
+### Bug Fixes
+
+* refuse an empty user id when creating a user token ([#2085](https://github.com/GetStream/stream-chat-js/issues/2085)) ([29b24b8](https://github.com/GetStream/stream-chat-js/commit/29b24b85833f079d53ab40b0d077ba206ea3c80b))
+
 ## [9.56.1](https://github.com/GetStream/stream-chat-js/compare/v9.56.0...v9.56.1) (2026-11-17)
 
 ### Bug Fixes
