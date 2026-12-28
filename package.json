@@ -55,6 +55,7 @@
     "@commitlint/config-conventional": "^21.0.1",
     "@semantic-release/changelog": "^6.0.3",
     "@semantic-release/git": "^10.0.1",
+    "@semantic-release/github": "^12.0.11",
     "@stream-io/js-config": "^1.0.0",
     "@stream-io/node-sdk": "^0.8.10",
     "@types/node": "^22.19.19",
