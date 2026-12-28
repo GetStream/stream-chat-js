@@ -8,6 +8,9 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-latest
+    env:
+      # semantic-release needs Node 22+, but it is not used by the tests
+      YARN_IGNORE_ENGINES: true
     strategy:
       matrix:
         node: [20, 22, 24]
