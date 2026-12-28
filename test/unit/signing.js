@@ -1,5 +1,5 @@
 import { expect } from 'chai';
-import { CheckSignature } from '../../src';
+import { CheckSignature, JWTUserToken, StreamChat, UserFromToken } from '../../src';
 
 const MOCK_SECRET = 'porewqKAFDSAKZssecretsercretfads';
 const MOCK_TEXT = 'text';
@@ -22,6 +22,32 @@ describe('Signing', () => {
 		it('refutes incorrect json body', () => {
 			const rawBody = Buffer.from(JSON.stringify({ ...MOCK_JSON_BODY, b: 2 }));
 			expect(CheckSignature(rawBody, MOCK_SECRET, MOCK_JSON_SHA256)).to.be.false;
+		});
+	});
+
+	describe('JWTUserToken', () => {
+		it('signs a token for the user', () => {
+			const token = JWTUserToken(MOCK_SECRET, 'jane', { exp: 4102444800 });
+			expect(UserFromToken(token)).to.equal('jane');
+		});
+
+		it('refuses a missing or empty userId', () => {
+			[undefined, null, ''].forEach((userId) => {
+				expect(() => JWTUserToken(MOCK_SECRET, userId)).to.throw(/non-empty string/);
+			});
+		});
+
+		it('refuses a second user_id in the extra data', () => {
+			['user_id', 'User_ID'].forEach((name) => {
+				expect(() => JWTUserToken(MOCK_SECRET, 'jane', { [name]: 'joe' })).to.throw(/must not set user_id/);
+			});
+		});
+	});
+
+	describe('createToken', () => {
+		it('refuses an empty userId', () => {
+			const client = new StreamChat('key', MOCK_SECRET);
+			expect(() => client.createToken('')).to.throw(/non-empty string/);
 		});
 	});
 });
