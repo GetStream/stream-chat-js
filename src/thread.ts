@@ -381,13 +381,15 @@ export class Thread extends WithSubscriptions {
       const failedBefore = this.messagePaginator.getFailedMessagesToRestore(failedInDb);
       const headIntervalItemIdsAtRequest =
         this.messagePaginator.getHeadIntervalItemIdsAtRequest();
-      const { thread: threadData } = await this.client.getThread(
-        { message_id: this.id },
-        {
-          participant_limit: DEFAULT_THREAD_PARTICIPANT_LIMIT,
-          watch: true,
-          reply_limit: requestedReplyLimit,
-        },
+      const { thread: threadData } = await this.channel.sendWatchRequest(() =>
+        this.client.getThread(
+          { message_id: this.id },
+          {
+            participant_limit: DEFAULT_THREAD_PARTICIPANT_LIMIT,
+            watch: true,
+            reply_limit: requestedReplyLimit,
+          },
+        ),
       );
       this.channel.watchStatus = ChannelWatchStatus.Watching;
       this.hydrateState(threadData, {
