@@ -41,6 +41,7 @@ import type {
 } from '../types';
 import type { MessageComposer } from './messageComposer';
 import { mergeWithDiff } from '../utils/mergeWith';
+import { isEqual } from '../utils/mergeWith/mergeWithCore';
 import { isUploadCancellation } from '../uploadManager';
 
 export type FileUploadFilter = (file: Partial<LocalUploadAttachment>) => boolean;
@@ -316,6 +317,19 @@ export class AttachmentManager {
       this.keptUploads.get(attachment.localMetadata.id) ?? toFailedUpload(attachment)
     );
   };
+
+  /**
+   * Whether the manager holds exactly the message's attachments, leaving out link previews.
+   *
+   * @internal
+   */
+  hasAttachmentsOf = (message: LocalMessage) =>
+    isEqual(
+      this.attachments.map(
+        ({ localMetadata: _localMetadata, ...attachment }) => attachment,
+      ),
+      (message.attachments ?? []).filter(({ og_scrape_url }) => !og_scrape_url),
+    );
 
   initState = ({ message }: { message?: DraftMessage | LocalMessage } = {}) => {
     this.state.next(initState({ message }));

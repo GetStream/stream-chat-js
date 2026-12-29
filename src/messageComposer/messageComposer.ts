@@ -18,6 +18,7 @@ import {
 import type { Unsubscribe } from '@stream-io/state-store';
 import { StateStore } from '@stream-io/state-store';
 import { formatMessage, generateUUIDv4, isLocalMessage } from '../utils';
+import { isEqual } from '../utils/mergeWith/mergeWithCore';
 import { nowNs } from '../utils/time';
 import { ConfigController } from '../configuration/ConfigController';
 import { deepFreezeConfig } from '../configuration/utils/deepFreezeConfig';
@@ -124,7 +125,7 @@ export type MessageComposerState = {
   collectionRefs: string[];
   quotedMessage: LocalMessage | null;
   showReplyInChannel: boolean;
-  /** Baseline of the message being edited, unchanged during the session (for restore or cancel). */
+  /** The latest server copy of the message being edited (for restore or cancel). */
   editedMessage: LocalMessage | null;
   editedScheduledMessage: ScheduledMessageResponse | null;
 };
@@ -213,10 +214,12 @@ const initState = (
     : formatMessage(composition);
   let message;
   let draftId = null;
+  let showReplyInChannel = false;
   let id = MessageComposer.generateId(); // a draft ID is not the message ID
   if (compositionIsDraftResponse(composition)) {
     message = composition.message;
     draftId = composition.message.id;
+    showReplyInChannel = !!composition.parent_id && !!message.show_in_channel;
   } else {
     message = composition;
     id = composition.id;
@@ -228,7 +231,7 @@ const initState = (
     id,
     pollId: message.poll_id ?? null,
     quotedMessage: quotedMessage ? formatMessage(quotedMessage) : null,
-    showReplyInChannel: false,
+    showReplyInChannel,
     editedMessage,
     editedScheduledMessage: null,
   };
@@ -845,13 +848,60 @@ export class MessageComposer extends WithSubscriptions {
     return () => this.unregisterSubscriptions();
   };
 
+  /**
+   * Loads a new server copy of the message being edited. Only the parts that the server changed and the
+   * user did not are reloaded, so unsaved changes stay and win on save. A failed edit opened again holds
+   * only unsaved changes. Events leave out the current user's reactions and marks, the store keeps them.
+   */
+  private refreshEditedMessage = (response: MessageResponse, previous: LocalMessage) => {
+    const { mark_groups, own_marks, own_reactions } =
+      this.client.messageStore.get(response.id) ?? previous;
+    const message = {
+      ...formatMessage(response),
+      mark_groups,
+      own_marks,
+      own_reactions,
+    };
+    this.editedMessage = message;
+    if (previous.status === 'failed') return;
+
+    const isNew = (field: keyof LocalMessage) =>
+      !isEqual(message[field], previous[field]);
+    const { customMessageData } = this.customDataManager;
+    const { location } = this.locationComposer;
+    const { dismissedPreviews } = this.linkPreviewsManager;
+    const hasOwnText = this.textComposer.text !== (previous.text ?? '');
+    const hasOwnLocation =
+      location?.latitude !== previous.shared_location?.latitude ||
+      location?.longitude !== previous.shared_location?.longitude;
+
+    if (isNew('text') && !hasOwnText) this.textComposer.initState({ message });
+    if (isNew('attachments') && !hasOwnText && !dismissedPreviews.length) {
+      this.linkPreviewsManager.initState({ message });
+    }
+    if (isNew('attachments') && this.attachmentManager.hasAttachmentsOf(previous)) {
+      this.attachmentManager.initState({ message });
+    }
+    if (isNew('custom') && isEqual(customMessageData, previous.custom ?? {})) {
+      this.customDataManager.initState({ message });
+    }
+    if (isNew('shared_location') && !hasOwnLocation) {
+      this.locationComposer.initState({ message });
+    }
+    if (
+      isNew('collection_refs') &&
+      isEqual(this.collectionRefs, previous.collection_refs ?? [])
+    ) {
+      this.setCollectionRefs(message.collection_refs ?? []);
+    }
+  };
+
   private subscribeMessageUpdated = () => {
-    // todo: test the impact of 'reaction.new', 'reaction.deleted', 'reaction.updated'
     const eventTypes = [
       'message.updated',
       'reaction.new',
-      'reaction.deleted', // todo: do we need to subscribe to this especially when the whole state is overriden?
-      'reaction.updated', // todo: do we need to subscribe to this especially when the whole state is overriden?
+      'reaction.deleted',
+      'reaction.updated',
     ] satisfies EventType[];
 
     const unsubscribeFunctions = eventTypes.map(
@@ -859,7 +909,11 @@ export class MessageComposer extends WithSubscriptions {
         this.client.on(eventType, (event) => {
           if (!event.message) return;
           if (event.message.id === this.id) {
-            this.initState({ composition: event.message });
+            if (this.editedMessage) {
+              this.refreshEditedMessage(event.message, this.editedMessage);
+            } else {
+              this.initState({ composition: event.message });
+            }
           }
           if (this.quotedMessage?.id && event.message.id === this.quotedMessage.id) {
             this.setQuotedMessage(formatMessage(event.message));

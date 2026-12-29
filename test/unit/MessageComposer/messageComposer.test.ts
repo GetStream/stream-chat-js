@@ -1081,6 +1081,82 @@ describe('MessageComposer', () => {
       });
     });
 
+    describe('restoring "Also send in channel" from a draft', () => {
+      const draftWith = (
+        message: Partial<DraftResponse['message']>,
+        parent_id?: string,
+      ): DraftResponse => ({
+        channel_cid: 'messaging:test-channel-id',
+        created_at: nowNs(),
+        message: {
+          attachments: [],
+          custom: {},
+          id: 'draft-id',
+          text: 'draft',
+          ...message,
+        },
+        parent_id,
+      });
+
+      it.each([
+        { expected: true, saved: true },
+        { expected: false, saved: false },
+        { expected: false, saved: undefined },
+      ])('restores $saved as $expected in a thread', ({ expected, saved }) => {
+        const { messageComposer } = setup();
+        messageComposer.toggleShowReplyInChannel();
+
+        messageComposer.initState({
+          composition: draftWith({ show_in_channel: saved }, 'parent-id'),
+        });
+
+        expect(messageComposer.showReplyInChannel).toBe(expected);
+      });
+
+      it('restores false when an older thread draft has no such field', () => {
+        const { messageComposer } = setup();
+
+        messageComposer.initState({ composition: draftWith({}, 'parent-id') });
+
+        expect(messageComposer.showReplyInChannel).toBe(false);
+      });
+
+      it('does not restore it from a channel draft', () => {
+        const { messageComposer } = setup();
+
+        messageComposer.initState({ composition: draftWith({ show_in_channel: true }) });
+
+        expect(messageComposer.showReplyInChannel).toBe(false);
+      });
+
+      it('does not restore it for an edited reply', () => {
+        const { messageComposer } = setup();
+
+        messageComposer.initState({
+          composition: generateMsg({ parent_id: 'parent-id', show_in_channel: true }),
+        });
+
+        expect(messageComposer.showReplyInChannel).toBe(false);
+      });
+
+      it('saves the restored value again with the thread draft', async () => {
+        const { mockChannel, mockClient } = setup();
+        const thread = getThread(mockChannel, mockClient, 'parent-id');
+        const { messageComposer } = setup({
+          compositionContext: thread,
+          config: { drafts: { enabled: true } },
+        });
+        messageComposer.registerSubscriptions();
+        messageComposer.initState({
+          composition: draftWith({ show_in_channel: true }, 'parent-id'),
+        });
+
+        const composition = await messageComposer.composeDraft();
+
+        expect(composition?.draft.show_in_channel).toBe(true);
+      });
+    });
+
     it('should initialize editing audit state', () => {
       const { messageComposer } = setup();
 
