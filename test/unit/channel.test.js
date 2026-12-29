@@ -6744,6 +6744,30 @@ describe('share location', () => {
 		});
 	});
 
+	it('emits the local events when the channel is disposed during the request', async () => {
+		const started = await setup();
+		started.sendMessageSpy.mockImplementationOnce(async () => {
+			started.channel.disconnect();
+			return { message: { id: liveLocation.message_id } };
+		});
+		await started.channel.sendSharedLocation(liveLocation);
+		expect(started.dispatchEventSpy).toHaveBeenCalledWith({
+			message: { id: liveLocation.message_id },
+			type: 'live_location_sharing.started',
+		});
+
+		const stopped = await setup();
+		stopped.updateLiveLocationSpy.mockImplementationOnce(async () => {
+			stopped.channel.disconnect();
+			return liveLocation;
+		});
+		await stopped.channel.stopLiveLocationSharing(liveLocation);
+		expect(stopped.dispatchEventSpy).toHaveBeenCalledWith({
+			live_location: expect.objectContaining(liveLocation),
+			type: 'live_location_sharing.stopped',
+		});
+	});
+
 	it('stops sharing with only the request fields, whatever the location carries', async () => {
 		const { channel, updateLiveLocationSpy } = await setup();
 

@@ -295,6 +295,13 @@ export class Channel extends ChannelApi {
    */
   public readonly scheduledMessages: ScheduledMessagesView;
   public readonly cooldownTimer: CooldownTimer;
+  /**
+   * Whether a `channel.deleted` / `notification.channel_deleted` ended this instance, as opposed to
+   * another end ({@link Channel.disconnect}). Read by {@link Channel.delete}.
+   *
+   * @internal
+   */
+  _endedByDeletionEvent = false;
   private unsubscribeConfiguration?: Unsubscribe;
   private unsubscribeServerConfig?: Unsubscribe;
   /** The declarative slice last derived from, so a late server config can re-derive from it. */
@@ -694,10 +701,12 @@ export class Channel extends ChannelApi {
       return null;
     }
 
+    // Read before the request: the channel may be pending disposal after it.
+    const client = this.getClient();
     try {
-      return await this.getClient().transcribeMessage(...args);
+      return await client.transcribeMessage(...args);
     } catch (error) {
-      this.getClient().notifications.addError({
+      client.notifications.addError({
         message: 'Transcription failed',
         origin: { emitter: 'Channel', context: { channel: this, messageId } },
         options: {
@@ -871,10 +880,12 @@ export class Channel extends ChannelApi {
   public async sendSharedLocation(location: SharedLocation & { message_id?: string }) {
     this._checkHasId();
 
+    // Read before the request: the channel may be pending disposal after it.
+    const client = this.getClient();
     const messageId = location.message_id;
     const result = await queueOrRun({
       channel: this,
-      client: this.getClient(),
+      client,
       // Nothing to key a queue entry on without a message ID, so it runs but is not queued.
       queue: !!messageId,
       task: {
@@ -887,7 +898,7 @@ export class Channel extends ChannelApi {
     });
 
     if (location.end_at) {
-      this.getClient().dispatchEvent({
+      client.dispatchEvent({
         message: result.message,
         type: 'live_location_sharing.started',
       });
@@ -902,11 +913,13 @@ export class Channel extends ChannelApi {
   ) {
     // Picked, not spread: callers pass a whole shared location whose extra fields must not be sent.
     const { latitude, longitude, message_id } = payload;
-    const location = await this.getClient().updateLiveLocation(
+    // Read before the request: the channel may be pending disposal after it.
+    const client = this.getClient();
+    const location = await client.updateLiveLocation(
       { end_at: new Date(), latitude, longitude, message_id },
       requestOptions,
     );
-    this.getClient().dispatchEvent({
+    client.dispatchEvent({
       live_location: location,
       type: 'live_location_sharing.stopped',
     });
@@ -2532,16 +2545,27 @@ export class Channel extends ChannelApi {
    * ({@link pendingDisposal}, so it can't be queried again) and dropped from the channel store,
    * every list and the offline DB, as `channel.deleted` would do. So a channel asked for by the same
    * members or ID afterwards is a fresh instance from {@link StreamChat.channel}, even when that event
-   * never arrives or arrives late (see `ChannelManager.isStaleDeletion`).
+   * never arrives or arrives late (see `ChannelManager.isStaleDeletion`). When the event arrives
+   * before the response, an instance asked for after it is left alone.
    */
   override async delete(...args: Parameters<ChannelApi['delete']>) {
-    const response = await super.delete(...args);
+    // Read before the request: `channel.deleted` can arrive before the response and dispose this
+    // instance, and `getClient()` throws then.
     const client = this.getClient();
     const { cid } = this;
-    client.state.deleteAllChannelReference(cid);
+    const storedAtRequest = client.channelManager.get(cid);
+    const response = await super.delete(...args);
     this.disconnect();
+    const stored = client.channelManager.get(cid);
+    // The event did the clean-up, and the channel was asked for again since: that instance, and
+    // what is stored for it, is not of the deleted channel. An instance that replaced the stored one
+    // for another reason (released, disconnected) is.
+    if (stored && stored !== storedAtRequest && storedAtRequest?._endedByDeletionEvent) {
+      return response;
+    }
+    client.state.deleteAllChannelReference(cid);
     // also the stored instance when it is another one (this one was superseded): the cid is gone
-    if (client.channelManager.get(cid)) client.channelManager.removeChannel(cid);
+    if (stored) client.channelManager.removeChannel(cid);
     client.offlineDb?.executeQuerySafely((db) => db.deleteChannel({ cid }), {
       method: 'deleteChannel',
     });

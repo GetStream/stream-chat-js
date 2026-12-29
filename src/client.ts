@@ -1340,7 +1340,10 @@ export class StreamChat extends ChatApi {
       const { cid } = event;
       client.state.deleteAllChannelReference(cid);
       const ended = this.channelManager.get(cid);
-      ended?.disconnect();
+      if (ended) {
+        ended._endedByDeletionEvent = true;
+        ended.disconnect();
+      }
 
       postListenerCallbacks.push(() => {
         // Only the instance disconnected above: a listener that got the channel again keeps its
