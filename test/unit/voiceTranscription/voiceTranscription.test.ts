@@ -100,4 +100,18 @@ describe('Channel.transcribeMessage', () => {
     });
     expect(notification.origin.context).toMatchObject({ messageId: 'm1' });
   });
+
+  it('reports a failed request of a channel disposed meanwhile', async () => {
+    const error = new Error('network down');
+    vi.spyOn(client, 'transcribeMessage').mockImplementation(async () => {
+      channel.disconnect();
+      throw error;
+    });
+
+    expect(await channel.transcribeMessage({ id: 'm1' })).toBe(null);
+
+    expect(client.notifications.notifications).toMatchObject([
+      { originalError: error, type: CORE_NOTIFICATION_TYPE.messageTranscribeFailed },
+    ]);
+  });
 });

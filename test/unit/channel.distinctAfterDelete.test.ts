@@ -319,6 +319,98 @@ describe('distinct channel asked for again after it was deleted', () => {
       expect(client.channelManager.get(distinctCid)).toBe(channel);
     });
 
+    describe("and the deletion's event arrives before the response", () => {
+      /** The server sends `channel.deleted` first, then answers the delete request. */
+      const sendEventBeforeResponse = () =>
+        request.mockImplementationOnce(async () => {
+          client.dispatchEvent(deletionEvent(distinctCid, deletedAt));
+          deleted = true;
+          return {
+            data: { channel: { cid: distinctCid, deleted_at: deletedAt }, duration: '' },
+          };
+        });
+
+      it('resolves with the response, with the channel dropped', async () => {
+        const channel = await createFromMembers();
+        const executeQuerySafely = vi.fn();
+        client.offlineDb = { executeQuerySafely } as never;
+        sendEventBeforeResponse();
+
+        await expect(channel.delete()).resolves.toMatchObject({
+          channel: { cid: distinctCid },
+        });
+
+        expect(channel.pendingDisposal).toBe(true);
+        expect(client.channelManager.get(distinctCid)).toBeUndefined();
+        expect(executeQuerySafely).toHaveBeenCalledWith(expect.any(Function), {
+          method: 'deleteChannel',
+        });
+      });
+
+      it('leaves an instance a listener asked for meanwhile alone', async () => {
+        const channel = await createFromMembers();
+        let again: Channel | undefined;
+        client.on('channel.deleted', () => {
+          again = client.channel('messaging', distinctId);
+        });
+        const executeQuerySafely = vi.fn();
+        client.offlineDb = { executeQuerySafely } as never;
+        sendEventBeforeResponse();
+
+        await channel.delete();
+
+        expect(again).not.toBe(channel);
+        expect(again?.pendingDisposal).toBe(false);
+        expect(client.channelManager.get(distinctCid)).toBe(again);
+        // its rows may be stored already
+        expect(executeQuerySafely).not.toHaveBeenCalledWith(expect.any(Function), {
+          method: 'deleteChannel',
+        });
+      });
+    });
+
+    it('drops an instance that replaced it during the request without a deletion event', async () => {
+      const channel = client.channel('messaging', 'general');
+      const executeQuerySafely = vi.fn();
+      client.offlineDb = { executeQuerySafely } as never;
+      let replacement: Channel | undefined;
+      request.mockImplementationOnce(async () => {
+        client.channelManager.releaseUnusedChannels();
+        replacement = client.channel('messaging', 'general');
+        return { data: { duration: '' } };
+      });
+
+      await channel.delete();
+
+      expect(replacement).not.toBe(channel);
+      expect(replacement?.pendingDisposal).toBe(true);
+      expect(client.channelManager.get('messaging:general')).toBeUndefined();
+      expect(executeQuerySafely).toHaveBeenCalledWith(expect.any(Function), {
+        method: 'deleteChannel',
+      });
+    });
+
+    it('drops the channel when only disconnected during the request', async () => {
+      const channel = await createFromMembers();
+      request.mockImplementationOnce(async () => {
+        channel.disconnect();
+        return { data: { duration: '' } };
+      });
+
+      await channel.delete();
+
+      expect(client.channelManager.get(distinctCid)).toBeUndefined();
+    });
+
+    it('is refused on a disposed instance before the request goes out', async () => {
+      const channel = await createFromMembers();
+      channel.disconnect();
+
+      await expect(channel.delete()).rejects.toThrow(/pending disposal/);
+
+      expect(request).not.toHaveBeenCalled();
+    });
+
     describe("and the deletion's event arrives late", () => {
       /** Deleted with `channel.delete()`, then created again by the same members. */
       const createAgain = async () => {
