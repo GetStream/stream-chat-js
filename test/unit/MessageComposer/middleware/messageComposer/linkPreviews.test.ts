@@ -18,6 +18,8 @@ import {
   MessageDraftComposerMiddlewareValueState,
   MiddlewareStatus,
 } from '../../../../../src';
+import { formatMessage } from '../../../../../src/utils';
+import { generateMsg } from '../../../test-utils/generateMessage';
 import { getClientWithUser } from '../../../test-utils/getClient';
 import { stubServerConfig } from '../../../test-utils/stubServerConfig';
 import { convertDateToTimestamp } from '../../../test-utils/time';
@@ -832,5 +834,67 @@ describe('stream-io/message-composer-middleware/draft-link-previews', () => {
     );
 
     expect(cancelURLEnrichment).toHaveBeenCalled();
+  });
+});
+
+describe('link previews of a composed message', () => {
+  const keptUrl = 'https://kept.com';
+  const removedUrl = 'https://removed.com';
+  const attachments = [keptUrl, removedUrl].map((og_scrape_url) => ({
+    custom: {},
+    og_scrape_url,
+  }));
+
+  const messageWithLinks = formatMessage(
+    generateMsg({ attachments, text: `${keptUrl} ${removedUrl}` }),
+  );
+
+  const setupWithRemovedLink = ({ composition }: { composition?: LocalMessage } = {}) => {
+    const { messageComposer } = setup({ composition });
+    messageComposer.linkPreviewsManager.initState({ message: messageWithLinks });
+    messageComposer.registerSubscriptions();
+    messageComposer.textComposer.setText(`${keptUrl} without the other link`);
+    return messageComposer;
+  };
+
+  it('leave out a link removed right before sending', async () => {
+    const composition = await setupWithRemovedLink().compose();
+
+    expect(composition?.message.attachments).toEqual([attachments[0]]);
+    expect(composition?.localMessage.attachments).toEqual([attachments[0]]);
+  });
+
+  it('leave out a link removed right before saving an edit', async () => {
+    const composition = await setupWithRemovedLink({
+      composition: messageWithLinks,
+    }).compose();
+
+    expect(composition?.message.id).toBe(messageWithLinks.id);
+    expect(composition?.message.attachments).toEqual([attachments[0]]);
+    expect(composition?.localMessage.attachments).toEqual([attachments[0]]);
+  });
+
+  it('leave out a link removed right before saving a draft', async () => {
+    const composition = await setupWithRemovedLink().composeDraft();
+
+    expect(composition?.draft.attachments).toEqual([attachments[0]]);
+  });
+
+  it('carry the custom data returned by getOG', async () => {
+    const custom = { file_size: 100, mime_type: 'image/png' };
+    const { messageComposer } = setup({ config: { debounceURLEnrichmentMs: 0 } });
+    const { linkPreviewsManager } = messageComposer;
+    vi.spyOn(messageComposer.client, 'getOG').mockResolvedValue({
+      ...enrichURLReturnValue,
+      custom,
+    });
+    messageComposer.registerSubscriptions();
+    messageComposer.textComposer.setText(keptUrl);
+    await vi.waitFor(() => expect(linkPreviewsManager.loadedPreviews).toHaveLength(1));
+
+    const composition = await messageComposer.compose();
+
+    expect(linkPreviewsManager.loadedPreviews[0].custom).toEqual(custom);
+    expect(composition?.message.attachments?.[0].custom).toEqual(custom);
   });
 });

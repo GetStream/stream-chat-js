@@ -88,7 +88,7 @@ export const replaceWordWithEntity = async ({
   if (newWord == null) return text;
 
   const textBeforeWord = text.slice(0, caretPosition - match[0].length);
-  const textAfterCaret = text.slice(caretPosition, -1);
+  const textAfterCaret = text.slice(caretPosition);
   return textBeforeWord + newWord + spaces + textAfterCaret;
 };
 

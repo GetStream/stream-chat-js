@@ -205,12 +205,6 @@ export class LinkPreviewsManager implements ILinkPreviewsManager {
       this.state.next({ previews: new Map() });
       return;
     }
-    const keptPreviews = new Map(
-      Array.from(this.previews).filter(
-        ([previewUrl]) => urls.includes(previewUrl) || urls.includes(previewUrl + '/'),
-      ),
-    );
-
     const newLinkPreviews = urls
       .filter((url) => {
         const existingPreviews = this.previews;
@@ -227,7 +221,15 @@ export class LinkPreviewsManager implements ILinkPreviewsManager {
           }) as LinkPreview,
       );
 
-    if (!newLinkPreviews.length) return;
+    const keptPreviews = new Map(
+      Array.from(this.previews).filter(
+        ([previewUrl, preview]) =>
+          urls.some((url) => previewUrl === url || previewUrl === url + '/') ||
+          (!newLinkPreviews.length && LinkPreviewsManager.previewIsDismissed(preview)),
+      ),
+    );
+
+    if (!newLinkPreviews.length && keptPreviews.size === this.previews.size) return;
 
     this.state.partialNext({
       previews: new Map([...keptPreviews, ...linkPreviewArrayToMap(newLinkPreviews)]),
@@ -295,7 +297,7 @@ export class LinkPreviewsManager implements ILinkPreviewsManager {
         ...finalPreview,
         og_scrape_url: url,
         status,
-        custom: {},
+        custom: finalPreview.custom ?? {},
       }),
     });
   };

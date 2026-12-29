@@ -646,6 +646,61 @@ describe('LinkPreviewsManager', () => {
         LinkPreviewStatus.LOADED,
       );
     });
+
+    it('should remove only the preview of the URL removed from the text', async () => {
+      const {
+        messageComposer: { linkPreviewsManager },
+        mockClient,
+      } = setup();
+      linkPreviewsManager.findAndEnrichUrls(`${linkUrl} ${existingLinkUrl}`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect([...linkPreviewsManager.previews.keys()]).toEqual([
+        linkUrl,
+        existingLinkUrl,
+      ]);
+
+      linkPreviewsManager.findAndEnrichUrls(linkUrl);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect([...linkPreviewsManager.previews.keys()]).toEqual([linkUrl]);
+      expect(mockClient.getOG).toHaveBeenCalledTimes(2);
+    });
+
+    it('should keep a dismissed preview when its URL is removed and added again', async () => {
+      const {
+        messageComposer: { linkPreviewsManager },
+        mockClient,
+      } = setup();
+      linkPreviewsManager.updatePreview(linkUrl, { status: LinkPreviewStatus.LOADED });
+      linkPreviewsManager.updatePreview(existingLinkUrl, {
+        status: LinkPreviewStatus.DISMISSED,
+      });
+
+      for (const text of [linkUrl, `${linkUrl} ${existingLinkUrl}`]) {
+        linkPreviewsManager.findAndEnrichUrls(text);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+
+      expect(linkPreviewsManager.previews.get(existingLinkUrl)?.status).toBe(
+        LinkPreviewStatus.DISMISSED,
+      );
+      expect(mockClient.getOG).not.toHaveBeenCalled();
+    });
+
+    it('should keep a preview stored with a trailing slash the text does not have', async () => {
+      const {
+        messageComposer: { linkPreviewsManager },
+        mockClient,
+      } = setup();
+      const storedUrl = `${linkUrl}/`;
+      linkPreviewsManager.updatePreview(storedUrl, { status: LinkPreviewStatus.LOADED });
+
+      linkPreviewsManager.findAndEnrichUrls(`${linkUrl} edited`);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect([...linkPreviewsManager.previews.keys()]).toEqual([storedUrl]);
+      expect(mockClient.getOG).not.toHaveBeenCalled();
+    });
   });
 
   describe('dismissPreview', () => {
@@ -735,6 +790,64 @@ describe('LinkPreviewsManager', () => {
       expect(linkPreviewsManager.previews.get(linkUrl)?.status).toBe(
         LinkPreviewStatus.LOADED,
       );
+    });
+
+    describe('custom data', () => {
+      const custom = { file_size: 100, mime_type: 'image/png' };
+
+      const setupWithCustomData = () => {
+        const { linkPreviewsManager } = setup().messageComposer;
+        linkPreviewsManager.state.next({
+          previews: new Map([
+            [
+              linkUrl,
+              { custom, og_scrape_url: linkUrl, status: LinkPreviewStatus.LOADED },
+            ],
+          ]),
+        });
+        return linkPreviewsManager;
+      };
+
+      it('is kept by a title-only update', () => {
+        const linkPreviewsManager = setupWithCustomData();
+
+        linkPreviewsManager.updatePreview(linkUrl, { title: 'New Title' });
+
+        expect(linkPreviewsManager.previews.get(linkUrl)).toMatchObject({
+          custom,
+          title: 'New Title',
+        });
+      });
+
+      it('is kept when the preview is dismissed', () => {
+        const linkPreviewsManager = setupWithCustomData();
+
+        linkPreviewsManager.dismissPreview(linkUrl);
+
+        expect(linkPreviewsManager.previews.get(linkUrl)).toMatchObject({
+          custom,
+          status: LinkPreviewStatus.DISMISSED,
+        });
+      });
+
+      it('is merged with a partial custom update', () => {
+        const linkPreviewsManager = setupWithCustomData();
+
+        linkPreviewsManager.updatePreview(linkUrl, { custom: { file_size: 200 } });
+
+        expect(linkPreviewsManager.previews.get(linkUrl)?.custom).toEqual({
+          file_size: 200,
+          mime_type: 'image/png',
+        });
+      });
+
+      it('defaults to an empty object', () => {
+        const { linkPreviewsManager } = setup().messageComposer;
+
+        linkPreviewsManager.updatePreview(linkUrl, { title: 'New Title' });
+
+        expect(linkPreviewsManager.previews.get(linkUrl)?.custom).toEqual({});
+      });
     });
   });
 
